@@ -1,0 +1,14 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    avoid_print: error
+
+linter:
+  rules:
+    always_declare_return_types: true
+    avoid_slow_async_io: true
+    cancel_subscriptions: true
+    close_sinks: true
+    no_leading_underscores_for_local_identifiers: true
+    unawaited_futures: true

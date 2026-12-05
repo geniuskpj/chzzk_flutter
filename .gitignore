@@ -1,0 +1,34 @@
+# Dependencies and generated output
+**/node_modules/
+**/.dart_tool/
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.packages
+**/pubspec.lock
+
+# Local Android/Flutter configuration
+app/android/local.properties
+app/android/key.properties
+app/android/*.jks
+app/android/*.keystore
+app/gradlew
+app/gradlew.bat
+app/android/gradle/wrapper/gradle-wrapper.jar
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
