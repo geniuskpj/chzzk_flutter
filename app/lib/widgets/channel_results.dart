@@ -45,7 +45,7 @@ class ChannelResults extends StatelessWidget {
     return ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: controller.channels.length,
-      separatorBuilder: (_, _) => const Divider(height: 1, indent: 76),
+      separatorBuilder: (_, index) => const Divider(height: 1, indent: 76),
       itemBuilder: (context, index) {
         final channel = controller.channels[index];
         return ListTile(

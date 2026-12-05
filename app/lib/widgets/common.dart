@@ -20,7 +20,8 @@ class ChannelAvatar extends StatelessWidget {
                 width: radius * 2,
                 height: radius * 2,
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Icon(Icons.person, size: radius),
+                errorBuilder: (context, error, stackTrace) =>
+                    Icon(Icons.person, size: radius),
               ),
       ),
     );

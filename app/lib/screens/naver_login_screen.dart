@@ -143,9 +143,10 @@ class _NaverLoginScreenState extends State<NaverLoginScreen> {
                 onProgressChanged: (_, progress) {
                   if (mounted) setState(() => _progress = progress);
                 },
-                onLoadStop: (_, _) => unawaited(_tryExtractCookies()),
-                onUpdateVisitedHistory: (_, _, _) => unawaited(_tryExtractCookies()),
-                onReceivedError: (_, _, _) {
+                onLoadStop: (_, url) => unawaited(_tryExtractCookies()),
+                onUpdateVisitedHistory: (_, url, isReload) =>
+                    unawaited(_tryExtractCookies()),
+                onReceivedError: (_, request, error) {
                   if (mounted) {
                     setState(() => _pageError = 'The Naver login page could not be loaded.');
                   }
