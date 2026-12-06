@@ -191,12 +191,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final live = context.watch<LiveController>();
     final auth = context.watch<AuthController>();
-    final playback = context.watch<PlaybackPlatform>();
-    final isPip = playback.isPip && live.selectedChannel != null;
-    final largeWatch = !isPip &&
-        live.selectedChannel != null &&
-        MediaQuery.sizeOf(context).shortestSide >= 600;
-    final hideFixedChrome = largeWatch || isPip;
+    // Watching uses the entire screen. Search is an overlay opened by the
+    // transparent video icon rather than permanent title/search chrome.
+    final hideFixedChrome = live.selectedChannel != null;
     _syncChat(live.selectedChannelId, auth);
 
     return Scaffold(
@@ -286,6 +283,7 @@ class WatchLayout extends StatelessWidget {
       live: controller.live,
       error: controller.liveError,
       onRefresh: controller.refresh,
+      onSearch: onSearch,
     );
     if (playback.isPip) {
       return ColoredBox(color: Colors.black, child: Center(child: video));

@@ -11,6 +11,7 @@ import '../models/live_detail.dart';
 import '../services/hls_playlist.dart';
 import '../services/playback_platform.dart';
 import '../services/playback_recovery.dart';
+import '../services/recording_controller.dart';
 import 'common.dart';
 
 class LiveVideoSection extends StatelessWidget {
@@ -21,6 +22,7 @@ class LiveVideoSection extends StatelessWidget {
     required this.live,
     required this.error,
     required this.onRefresh,
+    required this.onSearch,
   });
 
   final GlobalKey playerKey;
@@ -28,6 +30,7 @@ class LiveVideoSection extends StatelessWidget {
   final LiveDetail? live;
   final String? error;
   final Future<void> Function() onRefresh;
+  final VoidCallback onSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +82,7 @@ class LiveVideoSection extends StatelessWidget {
         media: media,
         title: title,
         onRefresh: onRefresh,
+        onSearch: onSearch,
       );
     }
     return AspectRatio(
@@ -94,11 +98,13 @@ class LivePlayer extends StatefulWidget {
     required this.media,
     required this.title,
     required this.onRefresh,
+    required this.onSearch,
   });
 
   final LiveMedia media;
   final String title;
   final Future<void> Function() onRefresh;
+  final VoidCallback onSearch;
 
   @override
   State<LivePlayer> createState() => _LivePlayerState();
@@ -111,6 +117,7 @@ class _LivePlayerState extends State<LivePlayer> {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final PlaybackRetryPolicy _retryPolicy = PlaybackRetryPolicy();
   final HlsPlaylistService _hlsPlaylist = HlsPlaylistService();
+  late final RecordingController _recording;
 
   List<VideoTrack> _tracks = const [];
   List<HlsVariant> _variants = const [];
@@ -138,6 +145,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _platform = context.read<PlaybackPlatform>();
     _platform.addBackgroundStopListener(_pauseFromNotification);
     _activeSourceUrl = widget.media.url;
+    _recording = RecordingController(_hlsPlaylist)..addListener(_onRecordingChanged);
     _player = Player();
     _controller = VideoController(_player);
     _subscriptions.add(_player.stream.tracks.listen(_onTracks));
@@ -148,7 +156,38 @@ class _LivePlayerState extends State<LivePlayer> {
     _subscriptions.add(_player.stream.error.listen(_onPlaybackError));
     _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _checkStall());
     unawaited(_loadVariants());
-    unawaited(_open(widget.media));
+    unawaited(_initializePlayback());
+  }
+
+  NativePlayer? get _nativePlayer {
+    final platform = _player.platform;
+    return platform is NativePlayer ? platform : null;
+  }
+
+  void _onRecordingChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _initializePlayback() async {
+    final native = _nativePlayer;
+    if (native != null) {
+      try {
+        // A small forward target keeps latency low. The bounded back buffer is
+        // approximately ten minutes at typical CHZZK bitrates, not a time guarantee.
+        await native.setProperty('cache', 'yes');
+        await native.setProperty('cache-secs', '8');
+        await native.setProperty('cache-on-disk', 'no');
+        await native.setProperty('cache-pause-wait', '1');
+        await native.setProperty('cache-pause-initial', 'no');
+        await native.setProperty('demuxer-max-bytes', '64MiB');
+        await native.setProperty('demuxer-max-back-bytes', '256MiB');
+        await native.setProperty('demuxer-seekable-cache', 'yes');
+        await native.setProperty('demuxer-hysteresis-secs', '2');
+      } catch (_) {
+        // Cache tuning is optional; playback must still start on older mpv builds.
+      }
+    }
+    await _open(widget.media);
   }
 
   void _onTracks(Tracks tracks) {
@@ -249,6 +288,16 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   Future<void> _open(LiveMedia media, {bool recovery = false}) async {
+    if (_recording.isRecording) {
+      final native = _nativePlayer;
+      if (native != null) {
+        try {
+          await _recording.stop(native);
+        } catch (_) {
+          // A recording cleanup failure must not block stream recovery.
+        }
+      }
+    }
     final generation = ++_generation;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -327,6 +376,39 @@ class _LivePlayerState extends State<LivePlayer> {
     if (previousUrl == widget.media.url) await _open(widget.media);
   }
 
+  Future<void> _toggleRecording() async {
+    final native = _nativePlayer;
+    if (native == null) {
+      setState(() => _error = 'Recording is unavailable on this platform.');
+      return;
+    }
+    try {
+      if (_recording.isRecording) {
+        final chunks = await _recording.stop(native);
+        if (mounted) setState(() => _error = 'Recording saved: ${chunks.length} chunk(s).');
+      } else {
+        await _recording.start(native, _activeSourceUrl);
+        if (mounted) setState(() => _error = null);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Recording failed: $error');
+    }
+  }
+
+  Future<void> _saveBufferedClip() async {
+    final native = _nativePlayer;
+    if (native == null) {
+      setState(() => _error = 'Clip export is unavailable on this platform.');
+      return;
+    }
+    try {
+      final path = await _recording.saveBufferedClip(native, _activeSourceUrl);
+      if (mounted) setState(() => _error = 'Clip saved: $path');
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Clip export failed: $error');
+    }
+  }
+
   Future<void> _selectQuality(String id) async {
     if (!mounted) return;
     if (id == 'auto') {
@@ -386,6 +468,13 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   void _applyPipQuality(bool isPip, int maximumHeight) {
+    if (isPip && maximumHeight <= 0) {
+      // Auto is a true no-op on PiP entry: keep the current source and avoid
+      // any quality-change rebuffer. Explicit 360/480/720 still opt into a switch.
+      _qualityBeforePip = null;
+      _wasPip = true;
+      return;
+    }
     if (isPip && !_wasPip) _qualityBeforePip = _selectedTrackId;
     if (!isPip && _wasPip && _qualityBeforePip != null) {
       final restore = _qualityBeforePip!;
@@ -457,6 +546,22 @@ class _LivePlayerState extends State<LivePlayer> {
         if (!isPip)
           Positioned(
             top: 8,
+            left: 8,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.55),
+                shape: BoxShape.circle,
+              ),
+              child: IconButton(
+                tooltip: 'Search channels',
+                onPressed: widget.onSearch,
+                icon: const Icon(Icons.search, color: Colors.white),
+              ),
+            ),
+          ),
+        if (!isPip)
+          Positioned(
+            top: 8,
             right: 8,
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -492,6 +597,19 @@ class _LivePlayerState extends State<LivePlayer> {
                         if (id != null) unawaited(_selectQuality(id));
                       },
                     ),
+                  ),
+                  IconButton(
+                    tooltip: _recording.isRecording ? 'Stop recording' : 'Record live video',
+                    onPressed: _recording.isBusy ? null : () => unawaited(_toggleRecording()),
+                    icon: Icon(
+                      _recording.isRecording ? Icons.stop_circle : Icons.fiber_manual_record,
+                      color: Colors.redAccent,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Save last 10 minutes',
+                    onPressed: _recording.isBusy ? null : () => unawaited(_saveBufferedClip()),
+                    icon: const Icon(Icons.save_alt),
                   ),
                   IconButton(
                     tooltip: 'Background play',
@@ -540,12 +658,26 @@ class _LivePlayerState extends State<LivePlayer> {
     _stableTimer?.cancel();
     _watchdog?.cancel();
     _platform.removeBackgroundStopListener(_pauseFromNotification);
+    _recording.removeListener(_onRecordingChanged);
     _hlsPlaylist.dispose();
     unawaited(_platform.setPlaybackState(playing: false, title: widget.title));
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
-    unawaited(_player.dispose());
+    unawaited(_disposePlayer());
     super.dispose();
+  }
+
+  Future<void> _disposePlayer() async {
+    final native = _nativePlayer;
+    if (native != null && _recording.isRecording) {
+      try {
+        await _recording.stop(native);
+      } catch (_) {
+        // Continue releasing native playback resources.
+      }
+    }
+    _recording.dispose();
+    await _player.dispose();
   }
 }

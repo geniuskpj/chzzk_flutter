@@ -22,6 +22,16 @@ class HlsVariant {
   final double? frameRate;
 }
 
+enum HlsStreamFormat { mpegTs, fragmentedMp4, unknown }
+
+HlsStreamFormat detectHlsStreamFormat(String body) {
+  if (body.contains('#EXT-X-MAP') || body.contains('.m4s')) {
+    return HlsStreamFormat.fragmentedMp4;
+  }
+  if (body.contains('.ts')) return HlsStreamFormat.mpegTs;
+  return HlsStreamFormat.unknown;
+}
+
 class HlsPlaylist {
   const HlsPlaylist({required this.variants});
 
@@ -112,13 +122,23 @@ class HlsPlaylistService {
     _client.close();
   }
 
+  Future<HlsStreamFormat> probe(String url) async {
+    return detectHlsStreamFormat(
+      await _fetchText(url, timeout: const Duration(seconds: 3)),
+    );
+  }
+
   Future<HlsPlaylist> _fetch(String url) async {
+    return parseHlsPlaylist(url, await _fetchText(url));
+  }
+
+  Future<String> _fetchText(String url, {Duration timeout = const Duration(seconds: 12)}) async {
     final response = await _client
         .get(Uri.parse(url), headers: const {'User-Agent': ChzzkApiConfig.userAgent})
-        .timeout(const Duration(seconds: 12));
+        .timeout(timeout);
     if (response.statusCode != 200) {
       throw HttpException('Playlist request failed (${response.statusCode})', uri: Uri.parse(url));
     }
-    return parseHlsPlaylist(url, utf8.decode(response.bodyBytes));
+    return utf8.decode(response.bodyBytes);
   }
 }

@@ -64,6 +64,15 @@ https://other.example.com/1080.m3u8
     );
   });
 
+  test('recording format detection distinguishes TS and fragmented MP4', () {
+    expect(detectHlsStreamFormat('#EXTM3U\n#EXTINF:2,\nseg-1.ts\n'), HlsStreamFormat.mpegTs);
+    expect(
+      detectHlsStreamFormat('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\nseg-1.m4s\n'),
+      HlsStreamFormat.fragmentedMp4,
+    );
+    expect(detectHlsStreamFormat('#EXTM3U\n'), HlsStreamFormat.unknown);
+  });
+
   test('a media playlist without variants is not a master', () {
     final playlist = parseHlsPlaylist(
       'https://cdn.example.com/live.m3u8',

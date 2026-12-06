@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class SettingsController extends ChangeNotifier {
   static const _pipHeightKey = 'pip_quality_height';
 
-  int _pipHeight = 360;
+  int _pipHeight = 0;
   bool _loaded = false;
 
   int get pipHeight => _pipHeight;
@@ -13,9 +13,9 @@ class SettingsController extends ChangeNotifier {
   Future<void> load() async {
     try {
       final preferences = await SharedPreferences.getInstance();
-      _pipHeight = preferences.getInt(_pipHeightKey) ?? 360;
+      _pipHeight = preferences.getInt(_pipHeightKey) ?? 0;
     } catch (_) {
-      _pipHeight = 360;
+      _pipHeight = 0;
     }
     _loaded = true;
     notifyListeners();

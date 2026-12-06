@@ -14,8 +14,9 @@ class SettingsPane extends StatelessWidget {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Settings', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
@@ -24,7 +25,7 @@ class SettingsPane extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.picture_in_picture_alt),
               title: const Text('PiP video quality'),
-              subtitle: const Text('Previous quality is restored when PiP closes.'),
+              subtitle: const Text('Auto makes no source change. Fixed quality restores on exit.'),
               trailing: DropdownButton<int>(
                 value: settings.pipHeight,
                 items: const [
@@ -38,6 +39,18 @@ class SettingsPane extends StatelessWidget {
                 },
               ),
             ),
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.fiber_manual_record),
+              title: Text('Live recording'),
+              subtitle: Text('Opt-in raw capture in 10-minute chunks. No re-encode or second download.'),
+            ),
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.save_alt),
+              title: Text('Cached clip export'),
+              subtitle: Text('Save up to the last 10 minutes from the bounded buffer. Export may briefly pause.'),
+            ),
             const Divider(),
             const ListTile(
               contentPadding: EdgeInsets.zero,
@@ -46,6 +59,7 @@ class SettingsPane extends StatelessWidget {
               subtitle: Text('Use the headphone button in the player or press Home with PiP disabled.'),
             ),
           ],
+          ),
         ),
       ),
     );
