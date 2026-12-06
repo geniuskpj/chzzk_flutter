@@ -156,12 +156,19 @@ class ChatMessageTile extends StatelessWidget {
               text: '${message.nickname}$extra\n',
               style: TextStyle(
                 fontWeight: FontWeight.w600,
-                color: message.kind == 'systemMessage' ? colors.primary : null,
+                color: switch (message.kind) {
+                  'donation' => Colors.amberAccent,
+                  'subscription' => Colors.purpleAccent,
+                  'systemMessage' => colors.primary,
+                  _ => Colors.lightBlueAccent,
+                },
               ),
             ),
             TextSpan(
               text: message.message,
-              style: TextStyle(color: message.hidden ? colors.onSurfaceVariant : null),
+              style: TextStyle(
+                color: message.hidden ? colors.onSurfaceVariant : colors.onSurface,
+              ),
             ),
           ],
         ),

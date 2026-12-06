@@ -52,8 +52,30 @@ jobs:
           cp /tmp/stream_viewer_wrapper/android/gradlew /tmp/stream_viewer_wrapper/android/gradlew.bat "$GITHUB_WORKSPACE/app/android/"
           mkdir -p "$GITHUB_WORKSPACE/app/android/gradle"
           cp -R /tmp/stream_viewer_wrapper/android/gradle "$GITHUB_WORKSPACE/app/android/"
+      - name: Configure update-compatible signing when secrets are available
+        shell: bash
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo '::warning::No shared signing secret. This debug APK may require uninstall before a later update.'
+            exit 0
+          fi
+          for name in SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD SIGNING_STORE_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "Missing release secret: $name"; exit 1; fi
+          done
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$GITHUB_WORKSPACE/app/android/android-release.jks"
+          cat > "$GITHUB_WORKSPACE/app/android/key.properties" <<EOF
+          storeFile=../android-release.jks
+          keyAlias=$SIGNING_KEY_ALIAS
+          keyPassword=$SIGNING_KEY_PASSWORD
+          storePassword=$SIGNING_STORE_PASSWORD
+          EOF
       - name: Build debug APK
-        run: flutter build apk --debug
+        run: flutter build apk --debug --build-name=0.2.0 --build-number="${{ github.run_number }}"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -108,9 +130,9 @@ jobs:
           storePassword=$SIGNING_STORE_PASSWORD
           EOF
       - name: Build signed release app bundle
-        run: flutter build appbundle --release
+        run: flutter build appbundle --release --build-name=0.2.0 --build-number="${{ github.run_number }}"
       - name: Build signed release APKs
-        run: flutter build apk --release --split-per-abi
+        run: flutter build apk --release --split-per-abi --build-name=0.2.0 --build-number="${{ github.run_number }}"
       - name: Upload signed release artifacts
         uses: actions/upload-artifact@v4
         with:

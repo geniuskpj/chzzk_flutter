@@ -10,6 +10,7 @@ import 'config/api_config.dart';
 import 'controllers/auth_controller.dart';
 import 'controllers/chat_controller.dart';
 import 'controllers/live_controller.dart';
+import 'controllers/settings_controller.dart';
 import 'screens/home_screen.dart';
 import 'services/backend_api.dart';
 import 'services/http_backend_api.dart';
@@ -28,12 +29,15 @@ Future<void> main() async {
   final api = HttpChzzkApi(config);
   final auth = AuthController(api, WebViewNaverCredentialStore());
   final playbackPlatform = PlaybackPlatform();
+  final settings = SettingsController();
   await playbackPlatform.initialize();
+  await settings.load();
   runApp(
     MultiProvider(
       providers: [
         Provider<ChzzkApi>.value(value: api),
         ChangeNotifierProvider<PlaybackPlatform>.value(value: playbackPlatform),
+        ChangeNotifierProvider<SettingsController>.value(value: settings),
         ChangeNotifierProvider<AuthController>.value(value: auth),
         ChangeNotifierProvider<LiveController>(
           create: (_) => LiveController(api, credentials: () => auth.credentials),

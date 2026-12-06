@@ -6,7 +6,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
 import '../config/api_config.dart';
+import '../controllers/settings_controller.dart';
 import '../models/live_detail.dart';
+import '../services/hls_playlist.dart';
 import '../services/playback_platform.dart';
 import '../services/playback_recovery.dart';
 import 'common.dart';
@@ -108,9 +110,14 @@ class _LivePlayerState extends State<LivePlayer> {
   late final PlaybackPlatform _platform;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final PlaybackRetryPolicy _retryPolicy = PlaybackRetryPolicy();
+  final HlsPlaylistService _hlsPlaylist = HlsPlaylistService();
 
   List<VideoTrack> _tracks = const [];
+  List<HlsVariant> _variants = const [];
   String _selectedTrackId = 'auto';
+  late String _activeSourceUrl;
+  bool _wasPip = false;
+  String? _qualityBeforePip;
   bool _playing = false;
   bool _buffering = false;
   bool _recovering = false;
@@ -130,6 +137,7 @@ class _LivePlayerState extends State<LivePlayer> {
     super.initState();
     _platform = context.read<PlaybackPlatform>();
     _platform.addBackgroundStopListener(_pauseFromNotification);
+    _activeSourceUrl = widget.media.url;
     _player = Player();
     _controller = VideoController(_player);
     _subscriptions.add(_player.stream.tracks.listen(_onTracks));
@@ -139,6 +147,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _subscriptions.add(_player.stream.videoParams.listen(_onVideoParams));
     _subscriptions.add(_player.stream.error.listen(_onPlaybackError));
     _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _checkStall());
+    unawaited(_loadVariants());
     unawaited(_open(widget.media));
   }
 
@@ -150,7 +159,9 @@ class _LivePlayerState extends State<LivePlayer> {
     }
     setState(() {
       _tracks = unique.values.toList(growable: false);
-      if (_selectedTrackId != 'auto' && !unique.containsKey(_selectedTrackId)) {
+      if (_variants.isEmpty &&
+          _selectedTrackId != 'auto' &&
+          !unique.containsKey(_selectedTrackId)) {
         _selectedTrackId = 'auto';
       }
     });
@@ -216,7 +227,24 @@ class _LivePlayerState extends State<LivePlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.media.url != widget.media.url || oldWidget.title != widget.title) {
       if (oldWidget.title != widget.title) _syncNativePlayback();
-      if (oldWidget.media.url != widget.media.url) unawaited(_open(widget.media));
+      if (oldWidget.media.url != widget.media.url) {
+        _activeSourceUrl = widget.media.url;
+        _selectedTrackId = 'auto';
+        unawaited(_loadVariants());
+        unawaited(_open(widget.media));
+      }
+    }
+  }
+
+  Future<void> _loadVariants() async {
+    final sourceUrl = widget.media.url;
+    try {
+      final playlist = await _hlsPlaylist.load(sourceUrl);
+      if (!mounted || sourceUrl != widget.media.url) return;
+      setState(() => _variants = playlist.variants);
+    } catch (_) {
+      if (!mounted || sourceUrl != widget.media.url) return;
+      setState(() => _variants = const []);
     }
   }
 
@@ -236,16 +264,17 @@ class _LivePlayerState extends State<LivePlayer> {
         _recovering = true;
         _buffering = false;
         _error = null;
-        if (!recovery) _selectedTrackId = 'auto';
       });
     }
     try {
       await _player.open(Media(
-        media.url,
+        _activeSourceUrl,
         httpHeaders: const {'User-Agent': ChzzkApiConfig.userAgent},
       ));
       if (generation != _generation) return;
-      await _player.setVideoTrack(VideoTrack.auto());
+      if (_variants.isEmpty && _selectedTrackId != 'auto') {
+        await _applyNativeTrack(_selectedTrackId, updateSelection: false);
+      }
       if (generation != _generation || !mounted) return;
       setState(() {
         _recovering = false;
@@ -298,24 +327,85 @@ class _LivePlayerState extends State<LivePlayer> {
     if (previousUrl == widget.media.url) await _open(widget.media);
   }
 
-  Future<void> _selectTrack(String id) async {
-    setState(() => _selectedTrackId = id);
+  Future<void> _selectQuality(String id) async {
+    if (!mounted) return;
+    if (id == 'auto') {
+      setState(() {
+        _selectedTrackId = 'auto';
+        _activeSourceUrl = widget.media.url;
+      });
+      await _open(widget.media);
+      return;
+    }
+    for (final variant in _variants) {
+      if (variant.url == id) {
+        setState(() {
+          _selectedTrackId = id;
+          _activeSourceUrl = variant.url;
+        });
+        // Opening the variant playlist is reliable even when libmpv exposes
+        // only one decoder track for the entire HLS master playlist.
+        await _open(widget.media);
+        return;
+      }
+    }
+    _activeSourceUrl = widget.media.url;
+    await _applyNativeTrack(id);
+  }
+
+  Future<void> _applyNativeTrack(String id, {bool updateSelection = true}) async {
     try {
       if (id == 'auto') {
         await _player.setVideoTrack(VideoTrack.auto());
-        return;
-      }
-      VideoTrack? selectedTrack;
-      for (final track in _tracks) {
-        if (track.id == id) {
-          selectedTrack = track;
-          break;
+      } else {
+        VideoTrack? selectedTrack;
+        for (final track in _tracks) {
+          if (track.id == id) {
+            selectedTrack = track;
+            break;
+          }
         }
+        if (selectedTrack != null) await _player.setVideoTrack(selectedTrack);
       }
-      if (selectedTrack != null) await _player.setVideoTrack(selectedTrack);
+      if (updateSelection && mounted) setState(() => _selectedTrackId = id);
     } catch (_) {
       if (mounted) setState(() => _error = 'Could not change video quality.');
     }
+  }
+
+  String? _pipTrackId(int maximumHeight) {
+    if (maximumHeight <= 0) return 'auto';
+    final variant = selectHlsVariant(_variants, maximumHeight);
+    if (variant != null) return variant.url;
+    final tracks = _tracks.where((track) => track.h != null).toList()
+      ..sort((a, b) => b.h!.compareTo(a.h!));
+    for (final track in tracks) {
+      if (track.h! <= maximumHeight) return track.id;
+    }
+    return tracks.isEmpty ? null : tracks.last.id;
+  }
+
+  void _applyPipQuality(bool isPip, int maximumHeight) {
+    if (isPip && !_wasPip) _qualityBeforePip = _selectedTrackId;
+    if (!isPip && _wasPip && _qualityBeforePip != null) {
+      final restore = _qualityBeforePip!;
+      _qualityBeforePip = null;
+      unawaited(_selectQuality(restore));
+    } else if (isPip) {
+      final target = _pipTrackId(maximumHeight);
+      if (target != null && target != _selectedTrackId) unawaited(_selectQuality(target));
+    }
+    _wasPip = isPip;
+  }
+
+  String _variantLabel(HlsVariant variant) {
+    final parts = <String>[];
+    if (variant.height != null) parts.add('${variant.height}p');
+    if (variant.frameRate != null) parts.add('${variant.frameRate!.toStringAsFixed(0)} fps');
+    if (variant.bandwidth != null) {
+      parts.add('${(variant.bandwidth! / 1000000).toStringAsFixed(1)} Mbps');
+    }
+    return parts.isEmpty ? 'Variant' : parts.join(' · ');
   }
 
   String _trackLabel(VideoTrack track) {
@@ -335,13 +425,34 @@ class _LivePlayerState extends State<LivePlayer> {
   @override
   Widget build(BuildContext context) {
     final isPip = context.watch<PlaybackPlatform>().isPip;
+    final settings = context.watch<SettingsController>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _applyPipQuality(isPip, settings.pipHeight);
+    });
+    final optionIds = <String>{
+      'auto',
+      if (_variants.isNotEmpty) ..._variants.map((variant) => variant.url),
+      if (_variants.isEmpty) ..._tracks.map((track) => track.id),
+    };
+    final selectedValue = optionIds.contains(_selectedTrackId) ? _selectedTrackId : 'auto';
+    const controlsTheme = MaterialVideoControlsThemeData(
+      displaySeekBar: true,
+      seekGesture: true,
+      seekOnDoubleTap: true,
+      seekOnDoubleTapEnabledWhileControlsVisible: true,
+      automaticallyImplySkipNextButton: false,
+      automaticallyImplySkipPreviousButton: false,
+    );
     return Stack(
       fit: StackFit.expand,
       children: [
         MaterialVideoControlsTheme(
-          normal: const MaterialVideoControlsThemeData(displaySeekBar: false),
-          fullscreen: const MaterialVideoControlsThemeData(displaySeekBar: false),
-          child: Video(controller: _controller, controls: MaterialVideoControls),
+          normal: controlsTheme,
+          fullscreen: controlsTheme,
+          child: Video(
+            controller: _controller,
+            controls: isPip ? NoVideoControls : MaterialVideoControls,
+          ),
         ),
         if (!isPip)
           Positioned(
@@ -357,20 +468,28 @@ class _LivePlayerState extends State<LivePlayer> {
                 children: [
                   DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
-                      value: _selectedTrackId,
+                      value: selectedValue,
                       isDense: true,
                       dropdownColor: const Color(0xFF202020),
                       items: [
                         const DropdownMenuItem(value: 'auto', child: Text('Auto')),
-                        ..._tracks.map(
-                          (track) => DropdownMenuItem(
-                            value: track.id,
-                            child: Text(_trackLabel(track)),
+                        if (_variants.isNotEmpty)
+                          ..._variants.map(
+                            (variant) => DropdownMenuItem(
+                              value: variant.url,
+                              child: Text(_variantLabel(variant)),
+                            ),
+                          )
+                        else
+                          ..._tracks.map(
+                            (track) => DropdownMenuItem(
+                              value: track.id,
+                              child: Text(_trackLabel(track)),
+                            ),
                           ),
-                        ),
                       ],
                       onChanged: (id) {
-                        if (id != null) unawaited(_selectTrack(id));
+                        if (id != null) unawaited(_selectQuality(id));
                       },
                     ),
                   ),
@@ -388,7 +507,7 @@ class _LivePlayerState extends State<LivePlayer> {
               ),
             ),
           ),
-        if (_error != null)
+        if (_error != null && !isPip)
           Positioned(
             left: 12,
             right: 12,
@@ -421,6 +540,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _stableTimer?.cancel();
     _watchdog?.cancel();
     _platform.removeBackgroundStopListener(_pauseFromNotification);
+    _hlsPlaylist.dispose();
     unawaited(_platform.setPlaybackState(playing: false, title: widget.title));
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());

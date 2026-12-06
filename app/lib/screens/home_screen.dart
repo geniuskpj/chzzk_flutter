@@ -12,6 +12,7 @@ import '../widgets/chat_panel.dart';
 import '../widgets/common.dart';
 import '../widgets/live_player.dart';
 import 'naver_login_screen.dart';
+import 'settings_pane.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -113,6 +114,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _showSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (_) => const SettingsPane(),
+    );
+  }
+
   Future<void> _accountAction() async {
     final auth = context.read<AuthController>();
     if (!auth.isAuthenticated) {
@@ -152,6 +161,11 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.refresh),
           ),
         ],
+        IconButton(
+          tooltip: 'Settings',
+          onPressed: _showSettings,
+          icon: const Icon(Icons.settings),
+        ),
         if (auth.status == AuthStatus.authenticating || auth.status == AuthStatus.restoring)
           const Padding(
             padding: EdgeInsets.all(14),
@@ -232,6 +246,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       playerKey: _playerKey,
                       onSearch: _showSearchResults,
                       onAccount: _accountAction,
+                      onSettings: _showSettings,
                     ),
             ),
           ],
@@ -253,11 +268,13 @@ class WatchLayout extends StatelessWidget {
     required this.playerKey,
     required this.onSearch,
     required this.onAccount,
+    required this.onSettings,
   });
 
   final GlobalKey playerKey;
   final VoidCallback onSearch;
   final VoidCallback onAccount;
+  final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -277,7 +294,7 @@ class WatchLayout extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         video,
-        LiveHeader(onSearch: onSearch, onAccount: onAccount),
+        LiveHeader(onSearch: onSearch, onAccount: onAccount, onSettings: onSettings),
       ],
     );
     return LayoutBuilder(
@@ -307,10 +324,16 @@ class WatchLayout extends StatelessWidget {
 }
 
 class LiveHeader extends StatelessWidget {
-  const LiveHeader({super.key, required this.onSearch, required this.onAccount});
+  const LiveHeader({
+    super.key,
+    required this.onSearch,
+    required this.onAccount,
+    required this.onSettings,
+  });
 
   final VoidCallback onSearch;
   final VoidCallback onAccount;
+  final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -354,6 +377,11 @@ class LiveHeader extends StatelessWidget {
             tooltip: 'Refresh live details',
             onPressed: controller.loadingLive ? null : () => unawaited(controller.refresh()),
             icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: onSettings,
+            icon: const Icon(Icons.settings),
           ),
           IconButton(
             tooltip: auth.isAuthenticated ? '${auth.user!.nickname} — sign out' : 'Naver login',

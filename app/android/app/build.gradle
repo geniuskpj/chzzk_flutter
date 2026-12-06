@@ -45,6 +45,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (hasReleaseSigning) {
+                // CI uses the same key for every installable APK variant so
+                // debug and release builds can update one another in place.
+                signingConfig = signingConfigs.release
+            }
+        }
         release {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.release

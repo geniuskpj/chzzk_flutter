@@ -68,7 +68,9 @@ Outgoing chat includes the required `extraToken` in its `extras` JSON string. Th
 - **Picture-in-picture:** the player has a PiP button and also enters PiP when Android Home is pressed during active playback. Android 12+ uses `setAutoEnterEnabled`; Android 8–11 uses the native `onUserLeaveHint` fallback. PiP switches to a video-only layout while preserving the same player/controller.
 - **Background play:** the headphone button starts a native foreground `mediaPlayback` service and moves the app to the background. Non-PiP background/screen-off transitions use the same service. It holds a partial wake lock while active and stops when playback stops, the notification Stop action is used, or the task is removed.
 - **Resilient playback:** actual player errors and a 15-second buffering/progress watchdog use bounded retries of 2, 4, 8, 16, and 30 seconds. Only exhausted same-URL retries request a fresh signed URL. TCP/DNS log lines alone are not treated as fatal. A working stream is not torn down by a later live-detail refresh error.
-- **No forced seeking:** the live seek bar is disabled. `--force-seekable=yes` is intentionally not used because it cannot repair DNS/TCP failures and is unsafe for some live sources.
+- **Live controls without forced seeking:** play/pause, the seek bar, horizontal seek gestures, and double-tap rewind/fast-forward are enabled. `--force-seekable=yes` is intentionally not used because it cannot repair DNS/TCP failures and is unsafe for some live sources.
+- **Reliable quality selection:** the app parses the HLS master playlist and opens the selected variant URL directly instead of assuming HLS renditions are ordinary decoder tracks. Auto mode uses the master playlist.
+- **PiP settings:** the settings pane selects 360p, 480p, 720p, or Auto for PiP. The default is 360p and the previous quality/source is restored on PiP exit. Non-video UI and error banners are hidden while in PiP.
 - **Persistent layouts:** one `GlobalKey` preserves the player across orientation, fullscreen, PiP, and responsive layout changes. Opening the keyboard hides video chrome with `Offstage` instead of disposing it.
 - **Search while watching:** search results open in a modal sheet above the still-running player. Large watch screens hide the fixed title/search bar and expose search/account actions beside the stream instead.
 
@@ -101,6 +103,10 @@ Tag a commit as `v*` after configuring these repository secrets:
 
 The release job builds a signed AAB and per-ABI signed APKs. Keystore files and `key.properties` are excluded by `.gitignore` and exist only on the CI runner. These are Android signing credentials—not backend credentials.
 
+When these secrets are available, the debug job uses the **same signing key** as release builds. This lets debug and release APKs update one another in place. Debug and release artifacts also receive an increasing `versionCode` from `github.run_number` and share the same human-readable version name. Fork PRs without secrets still build, but their APKs warn that signature-compatible updates are not guaranteed.
+
+APKs produced by the old workflow may have different signatures, so the first installation of a consistently signed APK over one of those old builds can still require a single uninstall. Later updates using this workflow should install normally without uninstalling.
+
 ## Real-device validation checklist
 
 Headless CI cannot verify Naver policy behavior or live media/chat behavior. Test at least one current physical Android device:
@@ -116,6 +122,8 @@ Headless CI cannot verify Naver policy behavior or live media/chat behavior. Tes
 - [ ] Chat composer with the software keyboard open and no bottom overflow
 - [ ] Search-sheet selection while the current stream continues playing
 - [ ] Recovery after temporary DNS failure, TCP loss, and a 15+ second buffering stall
+- [ ] Manual HLS quality changes, Auto mode, and 360p PiP entry/quality restoration
+- [ ] In-place APK update with the same shared signing key and an increasing build number
 - [ ] Anonymous chat receive, authenticated chat send, and restricted-channel behavior
 - [ ] Send acknowledgement, rejection, and timeout handling
 - [ ] Reconnection after screen lock, network switching, broadcast restart, and app restart
