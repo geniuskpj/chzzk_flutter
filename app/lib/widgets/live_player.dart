@@ -3,31 +3,40 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:provider/provider.dart';
 
+import '../config/api_config.dart';
 import '../models/live_detail.dart';
+import '../services/playback_platform.dart';
+import '../services/playback_recovery.dart';
 import 'common.dart';
 
 class LiveVideoSection extends StatelessWidget {
   const LiveVideoSection({
     super.key,
+    required this.playerKey,
     required this.loading,
     required this.live,
     required this.error,
-    required this.onRetry,
+    required this.onRefresh,
   });
 
+  final GlobalKey playerKey;
   final bool loading;
   final LiveDetail? live;
   final String? error;
-  final VoidCallback onRetry;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
     final media = live?.preferredMedia;
+    final title = live?.liveTitle.isNotEmpty == true
+        ? live!.liveTitle
+        : live?.channel.channelName ?? 'Live stream';
     final Widget child;
     if (loading && live == null) {
       child = const Center(child: CircularProgressIndicator());
-    } else if (error != null) {
+    } else if (error != null && media == null) {
       child = Center(
         child: Padding(
           padding: const EdgeInsets.all(20),
@@ -37,7 +46,7 @@ class LiveVideoSection extends StatelessWidget {
               ErrorBanner(error!),
               const SizedBox(height: 12),
               FilledButton.tonalIcon(
-                onPressed: onRetry,
+                onPressed: () => unawaited(onRefresh()),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),
@@ -55,7 +64,7 @@ class LiveVideoSection extends StatelessWidget {
             Text(live == null ? 'No live details' : 'This channel is offline'),
             if (live != null)
               TextButton.icon(
-                onPressed: onRetry,
+                onPressed: () => unawaited(onRefresh()),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Check again'),
               ),
@@ -63,7 +72,12 @@ class LiveVideoSection extends StatelessWidget {
         ),
       );
     } else {
-      child = LivePlayer(key: ValueKey(media.url), media: media);
+      child = LivePlayer(
+        key: playerKey,
+        media: media,
+        title: title,
+        onRefresh: onRefresh,
+      );
     }
     return AspectRatio(
       aspectRatio: 16 / 9,
@@ -73,9 +87,16 @@ class LiveVideoSection extends StatelessWidget {
 }
 
 class LivePlayer extends StatefulWidget {
-  const LivePlayer({super.key, required this.media});
+  const LivePlayer({
+    super.key,
+    required this.media,
+    required this.title,
+    required this.onRefresh,
+  });
 
   final LiveMedia media;
+  final String title;
+  final Future<void> Function() onRefresh;
 
   @override
   State<LivePlayer> createState() => _LivePlayerState();
@@ -84,63 +105,197 @@ class LivePlayer extends StatefulWidget {
 class _LivePlayerState extends State<LivePlayer> {
   late final Player _player;
   late final VideoController _controller;
+  late final PlaybackPlatform _platform;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
+  final PlaybackRetryPolicy _retryPolicy = PlaybackRetryPolicy();
+
   List<VideoTrack> _tracks = const [];
   String _selectedTrackId = 'auto';
+  bool _playing = false;
   bool _buffering = false;
+  bool _recovering = false;
   String? _error;
   int _generation = 0;
+  int _videoWidth = 16;
+  int _videoHeight = 9;
+  Timer? _retryTimer;
+  Timer? _stableTimer;
+  Timer? _watchdog;
+  Duration? _lastPosition;
+  DateTime? _lastProgress;
+  bool _freshUrlRequested = false;
 
   @override
   void initState() {
     super.initState();
+    _platform = context.read<PlaybackPlatform>();
+    _platform.addBackgroundStopListener(_pauseFromNotification);
     _player = Player();
     _controller = VideoController(_player);
-    _subscriptions.add(_player.stream.tracks.listen((tracks) {
-      if (!mounted) return;
-      final unique = <String, VideoTrack>{};
-      for (final track in tracks.video) {
-        if (track.id != 'auto' && track.id != 'no') unique[track.id] = track;
-      }
-      setState(() {
-        _tracks = unique.values.toList(growable: false);
-        if (_selectedTrackId != 'auto' && !unique.containsKey(_selectedTrackId)) {
-          _selectedTrackId = 'auto';
-        }
-      });
-    }));
-    _subscriptions.add(_player.stream.buffering.listen((buffering) {
-      if (mounted) setState(() => _buffering = buffering);
-    }));
-    _subscriptions.add(_player.stream.error.listen((error) {
-      if (mounted && error.isNotEmpty) setState(() => _error = error);
-    }));
+    _subscriptions.add(_player.stream.tracks.listen(_onTracks));
+    _subscriptions.add(_player.stream.playing.listen(_onPlaying));
+    _subscriptions.add(_player.stream.buffering.listen(_onBuffering));
+    _subscriptions.add(_player.stream.position.listen(_onPosition));
+    _subscriptions.add(_player.stream.videoParams.listen(_onVideoParams));
+    _subscriptions.add(_player.stream.error.listen(_onPlaybackError));
+    _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _checkStall());
     unawaited(_open(widget.media));
+  }
+
+  void _onTracks(Tracks tracks) {
+    if (!mounted) return;
+    final unique = <String, VideoTrack>{};
+    for (final track in tracks.video) {
+      if (track.id != 'auto' && track.id != 'no') unique[track.id] = track;
+    }
+    setState(() {
+      _tracks = unique.values.toList(growable: false);
+      if (_selectedTrackId != 'auto' && !unique.containsKey(_selectedTrackId)) {
+        _selectedTrackId = 'auto';
+      }
+    });
+  }
+
+  void _onPlaying(bool playing) {
+    if (!mounted) return;
+    _playing = playing;
+    if (playing) _lastProgress = DateTime.now();
+    setState(() {});
+    _syncNativePlayback();
+  }
+
+  void _onBuffering(bool buffering) {
+    if (!mounted) return;
+    _lastProgress ??= DateTime.now();
+    setState(() => _buffering = buffering);
+  }
+
+  void _onPosition(Duration position) {
+    if (_lastPosition == position) return;
+    _lastPosition = position;
+    _lastProgress = DateTime.now();
+  }
+
+  void _onVideoParams(VideoParams params) {
+    final width = params.dw ?? params.w;
+    final height = params.dh ?? params.h;
+    if (width != null && width > 0) _videoWidth = width;
+    if (height != null && height > 0) _videoHeight = height;
+    _syncNativePlayback();
+  }
+
+  void _onPlaybackError(String error) {
+    // mpv log messages are deliberately not handled here. Only the player's
+    // actual error stream starts recovery; TCP/DNS log noise alone is non-fatal.
+    if (error.isNotEmpty) _scheduleRecovery('Playback interrupted');
+  }
+
+  void _checkStall() {
+    if (!_playing || !_buffering || _recovering) return;
+    final progress = _lastProgress;
+    if (progress != null && DateTime.now().difference(progress) > const Duration(seconds: 15)) {
+      _scheduleRecovery('Stream stalled');
+    }
+  }
+
+  void _syncNativePlayback() {
+    unawaited(_platform.setPlaybackState(
+      playing: _playing,
+      title: widget.title,
+      width: _videoWidth,
+      height: _videoHeight,
+    ));
+  }
+
+  void _pauseFromNotification() {
+    unawaited(_player.pause());
   }
 
   @override
   void didUpdateWidget(covariant LivePlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.media.url != widget.media.url) unawaited(_open(widget.media));
+    if (oldWidget.media.url != widget.media.url || oldWidget.title != widget.title) {
+      if (oldWidget.title != widget.title) _syncNativePlayback();
+      if (oldWidget.media.url != widget.media.url) unawaited(_open(widget.media));
+    }
   }
 
-  Future<void> _open(LiveMedia media) async {
+  Future<void> _open(LiveMedia media, {bool recovery = false}) async {
     final generation = ++_generation;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _stableTimer?.cancel();
+    if (!recovery) {
+      _retryPolicy.reset();
+      _freshUrlRequested = false;
+    }
+    _lastPosition = null;
+    _lastProgress = DateTime.now();
     if (mounted) {
       setState(() {
+        _recovering = true;
+        _buffering = false;
         _error = null;
-        _selectedTrackId = 'auto';
+        if (!recovery) _selectedTrackId = 'auto';
       });
     }
     try {
-      await _player.open(Media(media.url));
+      await _player.open(Media(
+        media.url,
+        httpHeaders: const {'User-Agent': ChzzkApiConfig.userAgent},
+      ));
       if (generation != _generation) return;
       await _player.setVideoTrack(VideoTrack.auto());
+      if (generation != _generation || !mounted) return;
+      setState(() {
+        _recovering = false;
+        _error = null;
+        _lastProgress = DateTime.now();
+      });
+      _stableTimer = Timer(const Duration(seconds: 30), () {
+        _retryPolicy.reset();
+        _freshUrlRequested = false;
+      });
     } catch (_) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = 'Could not open this live stream.');
-      }
+      if (generation == _generation) _scheduleRecovery('Could not open the live stream');
     }
+  }
+
+  void _scheduleRecovery(String reason) {
+    if (!mounted || _retryTimer != null) return;
+    final delay = _retryPolicy.nextDelaySeconds();
+    if (delay == null) {
+      setState(() {
+        _recovering = false;
+        _error = 'Playback failed after several attempts. Check your network/DNS and retry.';
+      });
+      if (!_freshUrlRequested) {
+        _freshUrlRequested = true;
+        // A fresh signed URL is requested only after same-URL retries are exhausted.
+        unawaited(widget.onRefresh());
+      }
+      return;
+    }
+    setState(() {
+      _recovering = true;
+      _error = '$reason. Retrying in ${delay}s…';
+    });
+    _retryTimer = Timer(Duration(seconds: delay), () {
+      _retryTimer = null;
+      unawaited(_open(widget.media, recovery: true));
+    });
+  }
+
+  Future<void> _manualRetry() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _stableTimer?.cancel();
+    _retryPolicy.reset();
+    _freshUrlRequested = false;
+    final previousUrl = widget.media.url;
+    await widget.onRefresh();
+    if (!mounted) return;
+    if (previousUrl == widget.media.url) await _open(widget.media);
   }
 
   Future<void> _selectTrack(String id) async {
@@ -179,49 +334,81 @@ class _LivePlayerState extends State<LivePlayer> {
 
   @override
   Widget build(BuildContext context) {
+    final isPip = context.watch<PlaybackPlatform>().isPip;
     return Stack(
       fit: StackFit.expand,
       children: [
-        Video(controller: _controller, controls: MaterialVideoControls),
-        Positioned(
-          top: 8,
-          right: 8,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.75),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: _selectedTrackId,
-                  isDense: true,
-                  dropdownColor: const Color(0xFF202020),
-                  items: [
-                    const DropdownMenuItem(value: 'auto', child: Text('Auto')),
-                    ..._tracks.map(
-                      (track) => DropdownMenuItem(
-                        value: track.id,
-                        child: Text(_trackLabel(track)),
-                      ),
+        MaterialVideoControlsTheme(
+          normal: const MaterialVideoControlsThemeData(displaySeekBar: false),
+          fullscreen: const MaterialVideoControlsThemeData(displaySeekBar: false),
+          child: Video(controller: _controller, controls: MaterialVideoControls),
+        ),
+        if (!isPip)
+          Positioned(
+            top: 8,
+            right: 8,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: _selectedTrackId,
+                      isDense: true,
+                      dropdownColor: const Color(0xFF202020),
+                      items: [
+                        const DropdownMenuItem(value: 'auto', child: Text('Auto')),
+                        ..._tracks.map(
+                          (track) => DropdownMenuItem(
+                            value: track.id,
+                            child: Text(_trackLabel(track)),
+                          ),
+                        ),
+                      ],
+                      onChanged: (id) {
+                        if (id != null) unawaited(_selectTrack(id));
+                      },
                     ),
-                  ],
-                  onChanged: (id) {
-                    if (id != null) unawaited(_selectTrack(id));
-                  },
-                ),
+                  ),
+                  IconButton(
+                    tooltip: 'Background play',
+                    onPressed: () => unawaited(_platform.backgroundPlay()),
+                    icon: const Icon(Icons.headphones),
+                  ),
+                  IconButton(
+                    tooltip: 'Picture in picture',
+                    onPressed: () => unawaited(_platform.enterPip()),
+                    icon: const Icon(Icons.picture_in_picture_alt),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-        if (_buffering) const Center(child: CircularProgressIndicator()),
         if (_error != null)
           Positioned(
             left: 12,
             right: 12,
             bottom: 12,
-            child: ErrorBanner(_error!),
+            child: Card(
+              color: Colors.black.withValues(alpha: 0.85),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(child: Text(_error!, maxLines: 3)),
+                    if (!_recovering)
+                      TextButton(
+                        onPressed: () => unawaited(_manualRetry()),
+                        child: const Text('Retry'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
       ],
     );
@@ -230,6 +417,11 @@ class _LivePlayerState extends State<LivePlayer> {
   @override
   void dispose() {
     _generation += 1;
+    _retryTimer?.cancel();
+    _stableTimer?.cancel();
+    _watchdog?.cancel();
+    _platform.removeBackgroundStopListener(_pauseFromNotification);
+    unawaited(_platform.setPlaybackState(playing: false, title: widget.title));
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

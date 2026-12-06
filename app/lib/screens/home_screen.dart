@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../controllers/auth_controller.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/live_controller.dart';
+import '../services/playback_platform.dart';
 import '../widgets/channel_results.dart';
 import '../widgets/chat_panel.dart';
 import '../widgets/common.dart';
@@ -21,7 +22,9 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _searchController = TextEditingController();
+  final GlobalKey _playerKey = GlobalKey();
   String? _chatKey;
+  bool _searchSheetOpen = false;
 
   void _syncChat(String? channelId, AuthController auth) {
     final key = channelId == null ? null : '$channelId|${auth.sessionRevision}';
@@ -36,6 +39,78 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
       );
     });
+  }
+
+  Future<void> _performSearch([String? value]) async {
+    final live = context.read<LiveController>();
+    await live.search(value ?? _searchController.text);
+    if (!mounted || live.selectedChannel == null || _searchSheetOpen) return;
+    await _showSearchResults();
+  }
+
+  Future<void> _showSearchResults() async {
+    if (_searchSheetOpen) return;
+    _searchSheetOpen = true;
+    final live = context.read<LiveController>();
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (sheetContext) {
+          return FractionallySizedBox(
+            heightFactor: 0.82,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Search channels',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: TextField(
+                    controller: _searchController,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: 'Search CHZZK channels',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: IconButton(
+                        onPressed: () => unawaited(_performSearch()),
+                        icon: const Icon(Icons.arrow_forward),
+                      ),
+                    ),
+                    onSubmitted: (value) => unawaited(_performSearch(value)),
+                  ),
+                ),
+                Expanded(
+                  child: ChannelResults(
+                    onSelected: (channel) {
+                      Navigator.of(sheetContext).pop();
+                      unawaited(live.selectChannel(channel));
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      _searchSheetOpen = false;
+    }
   }
 
   Future<void> _accountAction() async {
@@ -61,73 +136,91 @@ class _HomeScreenState extends State<HomeScreen> {
     await auth.signOut();
   }
 
+  AppBar _buildAppBar(LiveController live, AuthController auth) {
+    return AppBar(
+      title: const Text('CHZZK Viewer'),
+      actions: [
+        if (live.selectedChannel != null) ...[
+          IconButton(
+            tooltip: 'Search channels',
+            onPressed: _showSearchResults,
+            icon: const Icon(Icons.search),
+          ),
+          IconButton(
+            tooltip: 'Refresh live details',
+            onPressed: live.loadingLive ? null : () => unawaited(live.refresh()),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+        if (auth.status == AuthStatus.authenticating || auth.status == AuthStatus.restoring)
+          const Padding(
+            padding: EdgeInsets.all(14),
+            child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+          )
+        else if (auth.isAuthenticated)
+          IconButton(
+            tooltip: '${auth.user!.nickname} — sign out',
+            onPressed: _accountAction,
+            icon: const Icon(Icons.account_circle),
+          )
+        else
+          TextButton.icon(
+            onPressed: _accountAction,
+            icon: const Icon(Icons.login),
+            label: const Text('Naver login'),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final live = context.watch<LiveController>();
     final auth = context.watch<AuthController>();
+    final playback = context.watch<PlaybackPlatform>();
+    final isPip = playback.isPip && live.selectedChannel != null;
+    final largeWatch = !isPip &&
+        live.selectedChannel != null &&
+        MediaQuery.sizeOf(context).shortestSide >= 600;
+    final hideFixedChrome = largeWatch || isPip;
     _syncChat(live.selectedChannelId, auth);
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('CHZZK Viewer'),
-        actions: [
-          if (live.selectedChannel != null)
-            IconButton(
-              tooltip: 'Refresh live details',
-              onPressed: live.loadingLive ? null : () => unawaited(live.refresh()),
-              icon: const Icon(Icons.refresh),
-            ),
-          if (auth.status == AuthStatus.authenticating || auth.status == AuthStatus.restoring)
-            const Padding(
-              padding: EdgeInsets.all(14),
-              child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-            )
-          else if (auth.isAuthenticated)
-            IconButton(
-              tooltip: '${auth.user!.nickname} — sign out',
-              onPressed: _accountAction,
-              icon: const Icon(Icons.account_circle),
-            )
-          else
-            TextButton.icon(
-              onPressed: _accountAction,
-              icon: const Icon(Icons.login),
-              label: const Text('Naver login'),
-            ),
-        ],
-      ),
+      appBar: hideFixedChrome ? null : _buildAppBar(live, auth),
       body: SafeArea(
         top: false,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              child: TextField(
-                controller: _searchController,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  hintText: 'Search CHZZK channels',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Clear search',
-                        onPressed: _searchController.clear,
-                        icon: const Icon(Icons.clear),
-                      ),
-                      IconButton(
-                        tooltip: 'Search',
-                        onPressed: () => unawaited(live.search(_searchController.text)),
-                        icon: const Icon(Icons.arrow_forward),
-                      ),
-                    ],
+            if (!hideFixedChrome)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: TextField(
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search CHZZK channels',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: _searchController.clear,
+                          icon: const Icon(Icons.clear),
+                        ),
+                        IconButton(
+                          tooltip: 'Search',
+                          onPressed: () => unawaited(_performSearch()),
+                          icon: const Icon(Icons.arrow_forward),
+                        ),
+                      ],
+                    ),
+                    isDense: true,
                   ),
-                  isDense: true,
+                  onSubmitted: (value) => unawaited(_performSearch(value)),
                 ),
-                onSubmitted: (value) => unawaited(live.search(value)),
               ),
-            ),
-            if (auth.errorMessage != null)
+            if (!hideFixedChrome && auth.errorMessage != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
                 child: ErrorBanner(auth.errorMessage!),
@@ -135,7 +228,11 @@ class _HomeScreenState extends State<HomeScreen> {
             Expanded(
               child: live.selectedChannel == null
                   ? const ChannelResults()
-                  : const WatchLayout(),
+                  : WatchLayout(
+                      playerKey: _playerKey,
+                      onSearch: _showSearchResults,
+                      onAccount: _accountAction,
+                    ),
             ),
           ],
         ),
@@ -151,21 +248,36 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class WatchLayout extends StatelessWidget {
-  const WatchLayout({super.key});
+  const WatchLayout({
+    super.key,
+    required this.playerKey,
+    required this.onSearch,
+    required this.onAccount,
+  });
+
+  final GlobalKey playerKey;
+  final VoidCallback onSearch;
+  final VoidCallback onAccount;
 
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<LiveController>();
+    final playback = context.watch<PlaybackPlatform>();
+    final video = LiveVideoSection(
+      playerKey: playerKey,
+      loading: controller.loadingLive,
+      live: controller.live,
+      error: controller.liveError,
+      onRefresh: controller.refresh,
+    );
+    if (playback.isPip) {
+      return ColoredBox(color: Colors.black, child: Center(child: video));
+    }
     final videoAndInfo = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        LiveVideoSection(
-          loading: controller.loadingLive,
-          live: controller.live,
-          error: controller.liveError,
-          onRetry: () => unawaited(controller.refresh()),
-        ),
-        const LiveHeader(),
+        video,
+        LiveHeader(onSearch: onSearch, onAccount: onAccount),
       ],
     );
     return LayoutBuilder(
@@ -179,10 +291,13 @@ class WatchLayout extends StatelessWidget {
             ],
           );
         }
+        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
         return Column(
           children: [
-            videoAndInfo,
-            const Divider(height: 1),
+            // Offstage preserves Player/VideoController state while freeing all
+            // vertical space needed by the chat composer and software keyboard.
+            Offstage(offstage: keyboardOpen, child: videoAndInfo),
+            if (!keyboardOpen) const Divider(height: 1),
             const Expanded(child: ChatPanel()),
           ],
         );
@@ -192,22 +307,26 @@ class WatchLayout extends StatelessWidget {
 }
 
 class LiveHeader extends StatelessWidget {
-  const LiveHeader({super.key});
+  const LiveHeader({super.key, required this.onSearch, required this.onAccount});
+
+  final VoidCallback onSearch;
+  final VoidCallback onAccount;
 
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<LiveController>();
+    final auth = context.watch<AuthController>();
     final channel = controller.selectedChannel!;
     final live = controller.live;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           IconButton(
-            tooltip: 'Back to results',
-            onPressed: controller.backToResults,
-            icon: const Icon(Icons.arrow_back),
+            tooltip: 'Search channels',
+            onPressed: onSearch,
+            icon: const Icon(Icons.search),
           ),
           ChannelAvatar(imageUrl: channel.channelImageUrl),
           const SizedBox(width: 10),
@@ -230,6 +349,16 @@ class LiveHeader extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+          IconButton(
+            tooltip: 'Refresh live details',
+            onPressed: controller.loadingLive ? null : () => unawaited(controller.refresh()),
+            icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: auth.isAuthenticated ? '${auth.user!.nickname} — sign out' : 'Naver login',
+            onPressed: onAccount,
+            icon: Icon(auth.isAuthenticated ? Icons.account_circle : Icons.login),
           ),
         ],
       ),

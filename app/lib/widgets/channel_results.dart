@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/live_controller.dart';
+import '../models/channel_summary.dart';
 import 'common.dart';
 
 class ChannelResults extends StatelessWidget {
-  const ChannelResults({super.key});
+  const ChannelResults({super.key, this.onSelected});
+
+  final void Function(ChannelSummary channel)? onSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +67,13 @@ class ChannelResults extends StatelessWidget {
           trailing: channel.openLive
               ? const Chip(label: Text('LIVE'), visualDensity: VisualDensity.compact)
               : const Icon(Icons.chevron_right),
-          onTap: () => unawaited(controller.selectChannel(channel)),
+          onTap: () {
+            if (onSelected != null) {
+              onSelected!(channel);
+            } else {
+              unawaited(controller.selectChannel(channel));
+            }
+          },
         );
       },
     );

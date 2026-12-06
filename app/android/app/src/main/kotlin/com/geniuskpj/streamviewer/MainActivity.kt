@@ -1,5 +1,144 @@
 package com.geniuskpj.streamviewer
 
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.res.Configuration
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    companion object {
+        var activeInstance: MainActivity? = null
+    }
+
+    private val channelName = "app.streamviewer/playback"
+    private var playbackChannel: MethodChannel? = null
+    private var playbackActive = false
+    private var videoWidth = 16
+    private var videoHeight = 9
+    private var streamTitle = "Live stream"
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        activeInstance = this
+    }
+
+    fun requestBackgroundStop() {
+        playbackChannel?.invokeMethod("onBackgroundStop", null)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        playbackChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        playbackChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isPipSupported" -> result.success(isPipSupported())
+                "getPipState" -> result.success(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+                )
+                "setPlaybackState" -> {
+                    playbackActive = call.argument<Boolean>("playing") ?: false
+                    videoWidth = (call.argument<Number>("width")?.toInt() ?: 16).coerceIn(1, 239)
+                    videoHeight = (call.argument<Number>("height")?.toInt() ?: 9).coerceIn(1, 239)
+                    streamTitle = call.argument<String>("title") ?: "Live stream"
+                    updatePipParams()
+                    if (!playbackActive) stopBackgroundService()
+                    result.success(null)
+                }
+                "enterPip" -> result.success(enterPip())
+                "backgroundPlay" -> {
+                    if (!playbackActive) {
+                        result.success(false)
+                    } else {
+                        startBackgroundService()
+                        result.success(moveTaskToBack(true))
+                    }
+                }
+                "stopBackground" -> {
+                    stopBackgroundService()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun isPipSupported(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun pipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(videoWidth, videoHeight))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(playbackActive)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (isPipSupported()) setPictureInPictureParams(pipParams())
+    }
+
+    private fun enterPip(): Boolean {
+        if (!isPipSupported() || !playbackActive) return false
+        updatePipParams()
+        return enterPictureInPictureMode(pipParams())
+    }
+
+    private fun startBackgroundService() {
+        if (!playbackActive) return
+        val intent = Intent(this, BackgroundPlaybackService::class.java).apply {
+            action = BackgroundPlaybackService.ACTION_START
+            putExtra(BackgroundPlaybackService.EXTRA_TITLE, streamTitle)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun stopBackgroundService() {
+        stopService(Intent(this, BackgroundPlaybackService::class.java))
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12+ uses setAutoEnterEnabled. Older versions need this manual path.
+        if (playbackActive && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        playbackChannel?.invokeMethod("onPipChanged", isInPictureInPictureMode)
+        if (isInPictureInPictureMode) stopBackgroundService()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopBackgroundService()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+        if (playbackActive && !inPip) startBackgroundService()
+    }
+
+    override fun onDestroy() {
+        playbackChannel?.setMethodCallHandler(null)
+        playbackChannel = null
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+}

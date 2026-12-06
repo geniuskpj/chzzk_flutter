@@ -63,6 +63,17 @@ NID cookies never leave the device for an application-owned backend. They are se
 
 Outgoing chat includes the required `extraToken` in its `extras` JSON string. The app waits for CHZZK's `13101` acknowledgement and reports rejection or timeout instead of treating a written WebSocket frame as confirmed delivery.
 
+## Playback and watch UI
+
+- **Picture-in-picture:** the player has a PiP button and also enters PiP when Android Home is pressed during active playback. Android 12+ uses `setAutoEnterEnabled`; Android 8–11 uses the native `onUserLeaveHint` fallback. PiP switches to a video-only layout while preserving the same player/controller.
+- **Background play:** the headphone button starts a native foreground `mediaPlayback` service and moves the app to the background. Non-PiP background/screen-off transitions use the same service. It holds a partial wake lock while active and stops when playback stops, the notification Stop action is used, or the task is removed.
+- **Resilient playback:** actual player errors and a 15-second buffering/progress watchdog use bounded retries of 2, 4, 8, 16, and 30 seconds. Only exhausted same-URL retries request a fresh signed URL. TCP/DNS log lines alone are not treated as fatal. A working stream is not torn down by a later live-detail refresh error.
+- **No forced seeking:** the live seek bar is disabled. `--force-seekable=yes` is intentionally not used because it cannot repair DNS/TCP failures and is unsafe for some live sources.
+- **Persistent layouts:** one `GlobalKey` preserves the player across orientation, fullscreen, PiP, and responsive layout changes. Opening the keyboard hides video chrome with `Offstage` instead of disposing it.
+- **Search while watching:** search results open in a modal sheet above the still-running player. Large watch screens hide the fixed title/search bar and expose search/account actions beside the stream instead.
+
+Android declares the `mediaPlayback` foreground-service type, wake lock, PiP support, and notification permission. Notification display and long screen-off behavior still need testing on the target Android version/OEM.
+
 ## GitHub Actions build
 
 Push the **contents of this directory** to the root of a GitHub repository. The workflow is `.github/workflows/android.yml`.
@@ -99,6 +110,12 @@ Headless CI cannot verify Naver policy behavior or live media/chat behavior. Tes
 - [ ] Manual cookie fallback on a device/WebView where native capture fails
 - [ ] Search, offline channel handling, and direct HLS startup
 - [ ] Auto/manual quality selection and fullscreen in portrait and landscape
+- [ ] Fullscreen exit resumes without reopening the stream
+- [ ] Home-button and in-app-button PiP entry/exit on the target Android versions
+- [ ] Background audio for 10+ minutes with the screen off, including notification Stop
+- [ ] Chat composer with the software keyboard open and no bottom overflow
+- [ ] Search-sheet selection while the current stream continues playing
+- [ ] Recovery after temporary DNS failure, TCP loss, and a 15+ second buffering stall
 - [ ] Anonymous chat receive, authenticated chat send, and restricted-channel behavior
 - [ ] Send acknowledgement, rejection, and timeout handling
 - [ ] Reconnection after screen lock, network switching, broadcast restart, and app restart
