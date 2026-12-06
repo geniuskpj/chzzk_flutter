@@ -76,7 +76,7 @@ class RecordingController extends ChangeNotifier {
       _currentFile = path;
       _recording = true;
       _lastMessage = 'Recording started';
-      _chunkTimer = Timer.periodic(const Duration(minutes: 10), () {
+      _chunkTimer = Timer.periodic(const Duration(minutes: 10), (_) {
         unawaited(_rotate(player, sourceUrl));
       });
     } finally {
