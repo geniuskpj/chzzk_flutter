@@ -9,6 +9,7 @@ class PlaybackPlatform extends ChangeNotifier {
   bool _pipSupported = false;
   bool _backgroundRequested = false;
   final Set<VoidCallback> _backgroundStopListeners = {};
+  final Set<VoidCallback> _pipPlayPauseListeners = {};
 
   bool get isPip => _isPip;
   bool get pipSupported => _pipSupported;
@@ -41,6 +42,11 @@ class PlaybackPlatform extends ChangeNotifier {
         }
         notifyListeners();
         break;
+      case 'onPipPlayPause':
+        for (final listener in _pipPlayPauseListeners) {
+          listener();
+        }
+        break;
     }
   }
 
@@ -50,6 +56,14 @@ class PlaybackPlatform extends ChangeNotifier {
 
   void removeBackgroundStopListener(VoidCallback listener) {
     _backgroundStopListeners.remove(listener);
+  }
+
+  void addPipPlayPauseListener(VoidCallback listener) {
+    _pipPlayPauseListeners.add(listener);
+  }
+
+  void removePipPlayPauseListener(VoidCallback listener) {
+    _pipPlayPauseListeners.remove(listener);
   }
 
   Future<void> setPlaybackState({

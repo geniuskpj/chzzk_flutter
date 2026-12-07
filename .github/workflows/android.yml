@@ -70,7 +70,11 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
           if [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
-            echo '::warning::No shared signing secret. The release APK will be unsigned and may not be installable.'
+            if [ "${{ inputs.apk_variant || 'release' }}" = "release" ]; then
+              echo '::error::Release APK signing secrets are required. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, and ANDROID_STORE_PASSWORD.'
+              exit 1
+            fi
+            echo '::warning::No shared signing secret. This debug APK may require uninstall before a later update.'
             exit 0
           fi
           for name in SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD SIGNING_STORE_PASSWORD; do
@@ -89,6 +93,14 @@ jobs:
       - name: Build debug APK
         if: inputs.apk_variant == 'debug'
         run: flutter build apk --debug --build-name=0.2.0 --build-number="${{ github.run_number }}"
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          apk=$(find "$GITHUB_WORKSPACE/app/build/app/outputs/flutter-apk" -maxdepth 1 -type f -name '*.apk' | head -n 1)
+          if [ -z "$apk" ]; then echo '::error::No APK artifact was produced.'; exit 1; fi
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ ! -x "$build_tools/apksigner" ]; then echo '::error::apksigner was not found in Android build-tools.'; exit 1; fi
+          "$build_tools/apksigner" verify --verbose "$apk"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

@@ -152,6 +152,7 @@ class _LivePlayerState extends State<LivePlayer> {
     super.initState();
     _platform = context.read<PlaybackPlatform>();
     _platform.addBackgroundStopListener(_pauseFromNotification);
+    _platform.addPipPlayPauseListener(_resumePlayback);
     _activeSourceUrl = widget.media.url;
     _recording = RecordingController(_hlsPlaylist)..addListener(_onRecordingChanged);
     _player = Player();
@@ -307,8 +308,9 @@ class _LivePlayerState extends State<LivePlayer> {
     LiveMedia media, {
     bool recovery = false,
     String? recoveryReason,
+    bool allowInPip = false,
   }) async {
-    if (recovery && _platform.isPip) {
+    if (recovery && _platform.isPip && !allowInPip) {
       // The PiP state can change while a delayed retry is queued. Recovery is
       // never allowed to reopen a stream inside PiP.
       _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
@@ -341,7 +343,7 @@ class _LivePlayerState extends State<LivePlayer> {
         _error = null;
       });
     }
-    if (recovery && _platform.isPip) {
+    if (recovery && _platform.isPip && !allowInPip) {
       _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
       return;
     }
@@ -480,6 +482,21 @@ class _LivePlayerState extends State<LivePlayer> {
     await widget.onRefresh();
     if (!mounted) return;
     if (previousUrl == widget.media.url) await _open(widget.media);
+  }
+
+  Future<void> _resumePlayback() async {
+    if (_error != null || _pendingRecoveryReason != null) {
+      final reason = _pendingRecoveryReason ?? 'Resume playback';
+      _pendingRecoveryReason = null;
+      await _open(
+        widget.media,
+        recovery: true,
+        recoveryReason: reason,
+        allowInPip: true,
+      );
+    } else {
+      await _player.playOrPause();
+    }
   }
 
   Future<void> _toggleRecording() async {
@@ -664,6 +681,20 @@ class _LivePlayerState extends State<LivePlayer> {
             controls: isPip ? NoVideoControls : MaterialVideoControls,
           ),
         ),
+        if (isPip && _controlsVisible)
+          Center(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.6),
+                shape: BoxShape.circle,
+              ),
+              child: IconButton(
+                tooltip: _playing ? 'Pause' : 'Resume stream',
+                onPressed: () => unawaited(_resumePlayback()),
+                icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 32),
+              ),
+            ),
+          ),
         if (!isPip && _controlsVisible)
           Positioned(
             top: 8,
@@ -844,6 +875,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _watchdog?.cancel();
     _controlsTimer?.cancel();
     _platform.removeBackgroundStopListener(_pauseFromNotification);
+    _platform.removePipPlayPauseListener(_resumePlayback);
     _recording.removeListener(_onRecordingChanged);
     _hlsPlaylist.dispose();
     unawaited(_platform.setPlaybackState(playing: false, title: widget.title));

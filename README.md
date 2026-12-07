@@ -65,7 +65,7 @@ Outgoing chat includes the required `extraToken` in its `extras` JSON string. Th
 
 ## Playback and watch UI
 
-- **Picture-in-picture:** the player has a PiP button and also enters PiP when Android Home is pressed during active playback. Android 12+ uses `setAutoEnterEnabled`; Android 8–11 uses the native `onUserLeaveHint` fallback. PiP switches to a video-only layout while preserving the same player/controller.
+- **Picture-in-picture:** the player has a PiP button and also enters PiP when Android Home is pressed during active playback. Android 12+ uses `setAutoEnterEnabled`; Android 8–11 uses the native `onUserLeaveHint` fallback. PiP switches to a video-only layout while preserving the same player/controller. Native PiP play/pause actions and a centered resume button are available; the button hides after three seconds without touch. A stalled stream can be resumed explicitly without enabling automatic PiP reopens.
 - **Background play:** the headphone button starts a native foreground `mediaPlayback` service and moves the app to the background. Non-PiP background/screen-off transitions use the same service. It holds a partial wake lock while active and stops when playback stops, the notification Stop action is used, or the task is removed.
 - **Resilient playback:** actual player errors and a 15-second buffering/progress watchdog use bounded retries of 2, 4, 8, 16, and 30 seconds. Only exhausted same-URL retries request a fresh signed URL. TCP/DNS log lines alone are not treated as fatal. A working stream is not torn down by a later live-detail refresh error.
 - **Guarded live controls:** play/pause, a custom buffered seek bar, horizontal seek gestures, and double-tap rewind/fast-forward are enabled. Seek targets are clamped to the cached back window and a one-second live-edge margin instead of requesting a network refresh. Built-in unguarded seek gestures are disabled. `--force-seekable=yes` is intentionally not used because it cannot repair DNS/TCP failures and is unsafe for some live sources.
@@ -109,6 +109,8 @@ The release job builds a signed AAB and per-ABI signed APKs. Keystore files and 
 When these secrets are available, the debug job uses the **same signing key** as release builds. This lets debug and release APKs update one another in place. Debug and release artifacts also receive an increasing `versionCode` from `github.run_number` and share the same human-readable version name. Fork PRs without secrets still build, but their APKs warn that signature-compatible updates are not guaranteed.
 
 APKs produced by the old workflow may have different signatures, so the first installation of a consistently signed APK over one of those old builds can still require a single uninstall. Later updates using this workflow should install normally without uninstalling.
+
+Release workflows now fail early with a clear error if signing secrets are missing instead of uploading an unsigned, potentially uninstallable release APK. Before every APK upload, CI runs `apksigner verify --verbose` to confirm that the artifact is signed.
 
 ## Real-device validation checklist
 

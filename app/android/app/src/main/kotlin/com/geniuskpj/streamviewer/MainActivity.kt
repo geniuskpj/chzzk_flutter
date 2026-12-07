@@ -1,7 +1,11 @@
 package com.geniuskpj.streamviewer
 
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,9 +18,15 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     companion object {
         var activeInstance: MainActivity? = null
+        private const val ACTION_PIP_PLAY_PAUSE = "app.streamviewer.action.PIP_PLAY_PAUSE"
     }
 
     private val channelName = "app.streamviewer/playback"
+    private val pipPlayPauseReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            playbackChannel?.invokeMethod("onPipPlayPause", null)
+        }
+    }
     private var playbackChannel: MethodChannel? = null
     private var playbackActive = false
     private var videoWidth = 16
@@ -26,6 +36,12 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeInstance = this
+        val filter = IntentFilter(ACTION_PIP_PLAY_PAUSE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipPlayPauseReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(pipPlayPauseReceiver, filter)
+        }
     }
 
     fun requestBackgroundStop() {
@@ -90,6 +106,17 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(playbackActive)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val title = if (playbackActive) "Pause" else "Play"
+            val icon = if (playbackActive) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            val intent = PendingIntent.getBroadcast(
+                this,
+                3,
+                Intent(this, MainActivity::class.java).apply { action = ACTION_PIP_PLAY_PAUSE },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.setActions(listOf(RemoteAction(icon, title, title, intent)))
+        }
         return builder.build()
     }
 
@@ -132,6 +159,7 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         playbackChannel?.invokeMethod("onPipChanged", isInPictureInPictureMode)
+        updatePipParams()
         if (isInPictureInPictureMode) stopBackgroundService()
     }
 
@@ -147,6 +175,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(pipPlayPauseReceiver)
         playbackChannel?.setMethodCallHandler(null)
         playbackChannel = null
         if (activeInstance === this) activeInstance = null
