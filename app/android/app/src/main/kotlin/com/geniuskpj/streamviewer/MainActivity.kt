@@ -1,7 +1,9 @@
 package com.geniuskpj.streamviewer
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.graphics.drawable.Icon
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -115,7 +117,8 @@ class MainActivity : FlutterActivity() {
                 Intent(this, MainActivity::class.java).apply { action = ACTION_PIP_PLAY_PAUSE },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.setActions(listOf(RemoteAction(icon, title, title, intent)))
+            val remoteIcon = Icon.createWithResource(this, icon)
+            builder.setActions(listOf(RemoteAction(remoteIcon, title, title, intent)))
         }
         return builder.build()
     }
