@@ -122,10 +122,19 @@ class HlsPlaylistService {
     _client.close();
   }
 
-  Future<HlsStreamFormat> probe(String url) async {
-    return detectHlsStreamFormat(
-      await _fetchText(url, timeout: const Duration(seconds: 3)),
-    );
+  Future<HlsStreamFormat> probe(String url, {bool resolveVariants = true}) async {
+    final body = await _fetchText(url, timeout: const Duration(seconds: 3));
+    final format = detectHlsStreamFormat(body);
+    if (format == HlsStreamFormat.unknown && resolveVariants) {
+      // A master playlist normally contains only variant metadata, not the
+      // segment container. Probe one actual media playlist before choosing an
+      // output extension for Auto mode recordings.
+      final playlist = parseHlsPlaylist(url, body);
+      if (playlist.variants.isNotEmpty) {
+        return probe(playlist.variants.first.url, resolveVariants: false);
+      }
+    }
+    return format;
   }
 
   Future<HlsPlaylist> _fetch(String url) async {

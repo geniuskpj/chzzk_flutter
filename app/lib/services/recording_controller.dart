@@ -91,6 +91,9 @@ class RecordingController extends ChangeNotifier {
     notifyListeners();
     try {
       final path = await _newFile(sourceUrl);
+      // stop() may have run while the file was being created. Do not restart
+      // recording after the user explicitly stopped it.
+      if (!_recording) return;
       // mpv closes the previous chunk before opening the next one. This is a
       // demuxer-level byte copy, not a video re-encode or a second download.
       await player.setProperty('stream-record', path);

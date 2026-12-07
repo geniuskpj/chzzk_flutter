@@ -303,7 +303,17 @@ class _LivePlayerState extends State<LivePlayer> {
     }
   }
 
-  Future<void> _open(LiveMedia media, {bool recovery = false}) async {
+  Future<void> _open(
+    LiveMedia media, {
+    bool recovery = false,
+    String? recoveryReason,
+  }) async {
+    if (recovery && _platform.isPip) {
+      // The PiP state can change while a delayed retry is queued. Recovery is
+      // never allowed to reopen a stream inside PiP.
+      _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
+      return;
+    }
     if (_recording.isRecording) {
       final native = _nativePlayer;
       if (native != null) {
@@ -330,6 +340,10 @@ class _LivePlayerState extends State<LivePlayer> {
         _buffering = false;
         _error = null;
       });
+    }
+    if (recovery && _platform.isPip) {
+      _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
+      return;
     }
     try {
       await _player.open(Media(
@@ -382,7 +396,11 @@ class _LivePlayerState extends State<LivePlayer> {
     });
     _retryTimer = Timer(Duration(seconds: delay), () {
       _retryTimer = null;
-      unawaited(_open(widget.media, recovery: true));
+      if (_platform.isPip) {
+        _pendingRecoveryReason = reason;
+        return;
+      }
+      unawaited(_open(widget.media, recovery: true, recoveryReason: reason));
     });
   }
 

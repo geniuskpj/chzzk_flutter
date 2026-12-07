@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:stream_viewer/services/hls_playlist.dart';
 
 void main() {
@@ -62,6 +64,28 @@ https://other.example.com/1080.m3u8
       playlist.variants.firstWhere((variant) => variant.height == 1080).url,
       'https://other.example.com/1080.m3u8',
     );
+  });
+
+  test('Auto master probe resolves the actual fMP4 variant format', () async {
+    final client = MockClient((request) async {
+      if (request.url.path == '/master.m3u8') {
+        return http.Response(
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8\n',
+          200,
+        );
+      }
+      if (request.url.path == '/1080.m3u8') {
+        return http.Response(
+          '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\nseg-1.m4s\n',
+          200,
+        );
+      }
+      throw Exception('Unexpected URL: ${request.url}');
+    });
+    final format = await HlsPlaylistService(client: client).probe(
+      'https://cdn.example.com/master.m3u8',
+    );
+    expect(format, HlsStreamFormat.fragmentedMp4);
   });
 
   test('recording format detection distinguishes TS and fragmented MP4', () {

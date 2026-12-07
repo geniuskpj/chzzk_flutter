@@ -43,8 +43,8 @@ class MainActivity : FlutterActivity() {
                 )
                 "setPlaybackState" -> {
                     playbackActive = call.argument<Boolean>("playing") ?: false
-                    videoWidth = (call.argument<Number>("width")?.toInt() ?: 16).coerceIn(1, 239)
-                    videoHeight = (call.argument<Number>("height")?.toInt() ?: 9).coerceIn(1, 239)
+                    videoWidth = (call.argument<Number>("width")?.toInt() ?: 16).coerceAtLeast(1)
+                    videoHeight = (call.argument<Number>("height")?.toInt() ?: 9).coerceAtLeast(1)
                     streamTitle = call.argument<String>("title") ?: "Live stream"
                     updatePipParams()
                     if (!playbackActive) stopBackgroundService()
@@ -73,9 +73,20 @@ class MainActivity : FlutterActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
+    private fun pipAspectRatio(): Rational {
+        val width = videoWidth.coerceAtLeast(1)
+        val height = videoHeight.coerceAtLeast(1)
+        val ratio = width.toDouble() / height.toDouble()
+        return when {
+            ratio > 2.39 -> Rational(239, 100)
+            ratio < 1.0 / 2.39 -> Rational(100, 239)
+            else -> Rational(width, height)
+        }
+    }
+
     private fun pipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(videoWidth, videoHeight))
+            .setAspectRatio(pipAspectRatio())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(playbackActive)
         }
