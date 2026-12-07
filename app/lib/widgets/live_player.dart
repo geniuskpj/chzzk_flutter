@@ -12,6 +12,7 @@ import '../services/hls_playlist.dart';
 import '../services/playback_platform.dart';
 import '../services/playback_recovery.dart';
 import '../services/recording_controller.dart';
+import '../services/seek_guard.dart';
 import 'common.dart';
 
 class LiveVideoSection extends StatelessWidget {
@@ -138,6 +139,13 @@ class _LivePlayerState extends State<LivePlayer> {
   Duration? _lastPosition;
   DateTime? _lastProgress;
   bool _freshUrlRequested = false;
+  bool _controlsVisible = true;
+  Timer? _controlsTimer;
+  double _dragDeltaX = 0;
+  int _dragSeconds = 0;
+  Duration? _dragPosition;
+  Duration _bufferPosition = Duration.zero;
+  String? _pendingRecoveryReason;
 
   @override
   void initState() {
@@ -148,6 +156,8 @@ class _LivePlayerState extends State<LivePlayer> {
     _recording = RecordingController(_hlsPlaylist)..addListener(_onRecordingChanged);
     _player = Player();
     _controller = VideoController(_player);
+    _bufferPosition = _player.state.buffer;
+    _subscriptions.add(_player.stream.buffer.listen(_onBuffer));
     _subscriptions.add(_player.stream.tracks.listen(_onTracks));
     _subscriptions.add(_player.stream.playing.listen(_onPlaying));
     _subscriptions.add(_player.stream.buffering.listen(_onBuffering));
@@ -157,6 +167,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _checkStall());
     unawaited(_loadVariants());
     unawaited(_initializePlayback());
+    _showControls();
   }
 
   NativePlayer? get _nativePlayer {
@@ -224,6 +235,11 @@ class _LivePlayerState extends State<LivePlayer> {
     if (_lastPosition == position) return;
     _lastPosition = position;
     _lastProgress = DateTime.now();
+    if (mounted && _controlsVisible) setState(() {});
+  }
+
+  void _onBuffer(Duration buffer) {
+    if (mounted) setState(() => _bufferPosition = buffer);
   }
 
   void _onVideoParams(VideoParams params) {
@@ -340,6 +356,12 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   void _scheduleRecovery(String reason) {
+    if (_platform.isPip) {
+      // PiP must not clear/reopen the live cache merely because the small
+      // window caused a transient stall. Resume recovery after PiP exits.
+      _pendingRecoveryReason = reason;
+      return;
+    }
     if (!mounted || _retryTimer != null) return;
     final delay = _retryPolicy.nextDelaySeconds();
     if (delay == null) {
@@ -362,6 +384,72 @@ class _LivePlayerState extends State<LivePlayer> {
       _retryTimer = null;
       unawaited(_open(widget.media, recovery: true));
     });
+  }
+
+  void _showControls() {
+    if (!mounted) return;
+    _controlsTimer?.cancel();
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _controlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _controlsVisible = false);
+    });
+  }
+
+  Future<void> _guardedSeek(Duration target) async {
+    final position = _player.state.position;
+    final guarded = SeekGuard.clamp(
+      target: target,
+      position: position,
+      buffer: _bufferPosition,
+    );
+    if (guarded == position) {
+      if (target != position && mounted) {
+        setState(() => _error = target > position
+            ? 'Live edge reached. Seeking stopped at the buffered limit.'
+            : 'Back buffer limit reached.');
+      }
+      return;
+    }
+    try {
+      await _player.seek(guarded);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Seek is available only inside the cached range.');
+    }
+  }
+
+  void _onDoubleTapSeek(TapDownDetails details) {
+    final width = context.size?.width ?? 1;
+    final position = _player.state.position;
+    if (details.localPosition.dx < width / 3) {
+      unawaited(_guardedSeek(position - const Duration(seconds: 10)));
+    } else if (details.localPosition.dx > width * 2 / 3) {
+      unawaited(_guardedSeek(position + const Duration(seconds: 10)));
+    } else {
+      unawaited(_player.playOrPause());
+    }
+  }
+
+  void _onSeekDragUpdate(DragUpdateDetails details) {
+    final width = context.size?.width ?? 1;
+    _dragDeltaX += details.delta.dx;
+    _dragSeconds = (_dragDeltaX / width * 60).round();
+    if (mounted) setState(() {});
+  }
+
+  void _onSeekDragEnd(DragEndDetails details) {
+    final seconds = _dragSeconds;
+    _dragDeltaX = 0;
+    _dragSeconds = 0;
+    if (seconds != 0) {
+      unawaited(_guardedSeek(_player.state.position + Duration(seconds: seconds)));
+    }
+    if (mounted) setState(() {});
+  }
+
+  String _formatTime(Duration duration) {
+    final minutes = duration.inMinutes;
+    final seconds = duration.inSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
   }
 
   Future<void> _manualRetry() async {
@@ -515,6 +603,13 @@ class _LivePlayerState extends State<LivePlayer> {
   Widget build(BuildContext context) {
     final isPip = context.watch<PlaybackPlatform>().isPip;
     final settings = context.watch<SettingsController>();
+    if (!isPip && _pendingRecoveryReason != null) {
+      final reason = _pendingRecoveryReason!;
+      _pendingRecoveryReason = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scheduleRecovery(reason);
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _applyPipQuality(isPip, settings.pipHeight);
     });
@@ -525,14 +620,22 @@ class _LivePlayerState extends State<LivePlayer> {
     };
     final selectedValue = optionIds.contains(_selectedTrackId) ? _selectedTrackId : 'auto';
     const controlsTheme = MaterialVideoControlsThemeData(
-      displaySeekBar: true,
-      seekGesture: true,
-      seekOnDoubleTap: true,
-      seekOnDoubleTapEnabledWhileControlsVisible: true,
+      displaySeekBar: false,
+      seekGesture: false,
+      seekOnDoubleTap: false,
+      seekOnDoubleTapEnabledWhileControlsVisible: false,
+      controlsHoverDuration: Duration(seconds: 3),
       automaticallyImplySkipNextButton: false,
       automaticallyImplySkipPreviousButton: false,
     );
-    return Stack(
+    return Listener(
+      onPointerDown: (_) => _showControls(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onDoubleTapDown: _onDoubleTapSeek,
+        onHorizontalDragUpdate: _onSeekDragUpdate,
+        onHorizontalDragEnd: _onSeekDragEnd,
+        child: Stack(
       fit: StackFit.expand,
       children: [
         MaterialVideoControlsTheme(
@@ -543,7 +646,7 @@ class _LivePlayerState extends State<LivePlayer> {
             controls: isPip ? NoVideoControls : MaterialVideoControls,
           ),
         ),
-        if (!isPip)
+        if (!isPip && _controlsVisible)
           Positioned(
             top: 8,
             left: 8,
@@ -559,7 +662,7 @@ class _LivePlayerState extends State<LivePlayer> {
               ),
             ),
           ),
-        if (!isPip)
+        if (!isPip && _controlsVisible)
           Positioned(
             top: 8,
             right: 8,
@@ -625,6 +728,30 @@ class _LivePlayerState extends State<LivePlayer> {
               ),
             ),
           ),
+        if (!isPip && _controlsVisible) ...[
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 64,
+            child: _buildSeekBar(),
+          ),
+          if (_dragSeconds != 0)
+            Center(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    '${_dragSeconds > 0 ? '+' : ''}$_dragSeconds s',
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ),
+        ],
         if (_error != null && !isPip)
           Positioned(
             left: 12,
@@ -647,6 +774,46 @@ class _LivePlayerState extends State<LivePlayer> {
               ),
             ),
           ),
+        ],
+      ),
+    ),
+  );
+  }
+
+  Widget _buildSeekBar() {
+    final position = _dragPosition ?? _lastPosition ?? _player.state.position;
+    final buffer = _bufferPosition;
+    final maximum = buffer > position ? buffer : position + const Duration(seconds: 1);
+    final maximumMs = maximum.inMilliseconds.toDouble();
+    final valueMs = position.inMilliseconds.toDouble().clamp(0.0, maximumMs).toDouble();
+    return Row(
+      children: [
+        Text(_formatTime(position), style: const TextStyle(fontSize: 11)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SliderTheme(
+            data: const SliderThemeData(
+              trackHeight: 2,
+              thumbShape: RoundSliderThumbShape(enabledThumbRadius: 5),
+              overlayShape: RoundSliderOverlayShape(overlayRadius: 10),
+            ),
+            child: Slider(
+              min: 0.0,
+              max: maximumMs,
+              value: valueMs,
+              onChanged: (value) {
+                setState(() => _dragPosition = Duration(milliseconds: value.round()));
+              },
+              onChangeEnd: (value) {
+                final target = Duration(milliseconds: value.round());
+                _dragPosition = null;
+                unawaited(_guardedSeek(target));
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        const Text('LIVE', style: TextStyle(fontSize: 11, color: Colors.greenAccent)),
       ],
     );
   }
@@ -657,6 +824,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _retryTimer?.cancel();
     _stableTimer?.cancel();
     _watchdog?.cancel();
+    _controlsTimer?.cancel();
     _platform.removeBackgroundStopListener(_pauseFromNotification);
     _recording.removeListener(_onRecordingChanged);
     _hlsPlaylist.dispose();
