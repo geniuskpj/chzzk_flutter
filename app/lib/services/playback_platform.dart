@@ -68,12 +68,14 @@ class PlaybackPlatform extends ChangeNotifier {
 
   Future<void> setPlaybackState({
     required bool playing,
+    bool stalled = false,
     required String title,
     int width = 16,
     int height = 9,
   }) {
     return _channel.invokeMethod<void>('setPlaybackState', {
       'playing': playing,
+      'stalled': stalled,
       'title': title,
       'width': width,
       'height': height,

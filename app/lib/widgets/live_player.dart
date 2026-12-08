@@ -146,6 +146,9 @@ class _LivePlayerState extends State<LivePlayer> {
   Duration? _dragPosition;
   Duration _bufferPosition = Duration.zero;
   String? _pendingRecoveryReason;
+  Timer? _pipAutoResumeTimer;
+  bool _pipAutoResumeUsed = false;
+  bool _wasPipMode = false;
 
   @override
   void initState() {
@@ -230,6 +233,7 @@ class _LivePlayerState extends State<LivePlayer> {
     if (!mounted) return;
     _lastProgress ??= DateTime.now();
     setState(() => _buffering = buffering);
+    _syncNativePlayback();
   }
 
   void _onPosition(Duration position) {
@@ -265,9 +269,14 @@ class _LivePlayerState extends State<LivePlayer> {
     }
   }
 
+  bool get _isStalled {
+    return _buffering || _recovering || _error != null || _pendingRecoveryReason != null;
+  }
+
   void _syncNativePlayback() {
     unawaited(_platform.setPlaybackState(
       playing: _playing,
+      stalled: _isStalled,
       title: widget.title,
       width: _videoWidth,
       height: _videoHeight,
@@ -314,6 +323,8 @@ class _LivePlayerState extends State<LivePlayer> {
       // The PiP state can change while a delayed retry is queued. Recovery is
       // never allowed to reopen a stream inside PiP.
       _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
+      _schedulePipAutoResume();
+      _syncNativePlayback();
       return;
     }
     if (_recording.isRecording) {
@@ -345,6 +356,8 @@ class _LivePlayerState extends State<LivePlayer> {
     }
     if (recovery && _platform.isPip && !allowInPip) {
       _pendingRecoveryReason = recoveryReason ?? 'Playback recovery';
+      _schedulePipAutoResume();
+      _syncNativePlayback();
       return;
     }
     try {
@@ -362,6 +375,7 @@ class _LivePlayerState extends State<LivePlayer> {
         _error = null;
         _lastProgress = DateTime.now();
       });
+      _syncNativePlayback();
       _stableTimer = Timer(const Duration(seconds: 30), () {
         _retryPolicy.reset();
         _freshUrlRequested = false;
@@ -376,6 +390,8 @@ class _LivePlayerState extends State<LivePlayer> {
       // PiP must not clear/reopen the live cache merely because the small
       // window caused a transient stall. Resume recovery after PiP exits.
       _pendingRecoveryReason = reason;
+      _schedulePipAutoResume();
+      _syncNativePlayback();
       return;
     }
     if (!mounted || _retryTimer != null) return;
@@ -400,10 +416,35 @@ class _LivePlayerState extends State<LivePlayer> {
       _retryTimer = null;
       if (_platform.isPip) {
         _pendingRecoveryReason = reason;
+        _schedulePipAutoResume();
+        _syncNativePlayback();
         return;
       }
       unawaited(_open(widget.media, recovery: true, recoveryReason: reason));
     });
+  }
+
+  void _schedulePipAutoResume() {
+    if (_pipAutoResumeUsed) return;
+    _pipAutoResumeUsed = true;
+    _pipAutoResumeTimer?.cancel();
+    _pipAutoResumeTimer = Timer(const Duration(seconds: 12), () {
+      // One attempt only. A later stall requires an explicit Resume action.
+      if (_platform.isPip && _playing && _isStalled) {
+        unawaited(_resumePlayback());
+      }
+    });
+  }
+
+  void _syncPipLifecycle(bool isPip) {
+    if (isPip && !_wasPipMode) {
+      _pipAutoResumeUsed = false;
+      _pipAutoResumeTimer?.cancel();
+    } else if (!isPip && _wasPipMode) {
+      _pipAutoResumeTimer?.cancel();
+      _pipAutoResumeUsed = false;
+    }
+    _wasPipMode = isPip;
   }
 
   void _showControls() {
@@ -485,7 +526,9 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   Future<void> _resumePlayback() async {
-    if (_error != null || _pendingRecoveryReason != null) {
+    _pipAutoResumeTimer?.cancel();
+    _pipAutoResumeUsed = true;
+    if (_isStalled) {
       final reason = _pendingRecoveryReason ?? 'Resume playback';
       _pendingRecoveryReason = null;
       await _open(
@@ -494,8 +537,10 @@ class _LivePlayerState extends State<LivePlayer> {
         recoveryReason: reason,
         allowInPip: true,
       );
+    } else if (!_playing) {
+      await _player.play();
     } else {
-      await _player.playOrPause();
+      await _player.pause();
     }
   }
 
@@ -638,12 +683,15 @@ class _LivePlayerState extends State<LivePlayer> {
   Widget build(BuildContext context) {
     final isPip = context.watch<PlaybackPlatform>().isPip;
     final settings = context.watch<SettingsController>();
-    if (!isPip && _pendingRecoveryReason != null) {
+    _syncPipLifecycle(isPip);
+    if (!isPip && _pendingRecoveryReason != null && _isStalled) {
       final reason = _pendingRecoveryReason!;
       _pendingRecoveryReason = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _scheduleRecovery(reason);
       });
+    } else if (!isPip && !_isStalled) {
+      _pendingRecoveryReason = null;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _applyPipQuality(isPip, settings.pipHeight);
@@ -689,9 +737,12 @@ class _LivePlayerState extends State<LivePlayer> {
                 shape: BoxShape.circle,
               ),
               child: IconButton(
-                tooltip: _playing ? 'Pause' : 'Resume stream',
+                tooltip: _isStalled || !_playing ? 'Resume stream' : 'Pause',
                 onPressed: () => unawaited(_resumePlayback()),
-                icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 32),
+                icon: Icon(
+                  _isStalled || !_playing ? Icons.play_arrow : Icons.pause,
+                  size: 32,
+                ),
               ),
             ),
           ),
@@ -874,6 +925,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _stableTimer?.cancel();
     _watchdog?.cancel();
     _controlsTimer?.cancel();
+    _pipAutoResumeTimer?.cancel();
     _platform.removeBackgroundStopListener(_pauseFromNotification);
     _platform.removePipPlayPauseListener(_resumePlayback);
     _recording.removeListener(_onRecordingChanged);
