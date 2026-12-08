@@ -31,7 +31,6 @@ class MainActivity : FlutterActivity() {
     }
     private var playbackChannel: MethodChannel? = null
     private var playbackActive = false
-    private var pipStalled = false
     private var videoWidth = 16
     private var videoHeight = 9
     private var streamTitle = "Live stream"
@@ -62,7 +61,6 @@ class MainActivity : FlutterActivity() {
                 )
                 "setPlaybackState" -> {
                     playbackActive = call.argument<Boolean>("playing") ?: false
-                    pipStalled = call.argument<Boolean>("stalled") ?: false
                     videoWidth = (call.argument<Number>("width")?.toInt() ?: 16).coerceAtLeast(1)
                     videoHeight = (call.argument<Number>("height")?.toInt() ?: 9).coerceAtLeast(1)
                     streamTitle = call.argument<String>("title") ?: "Live stream"
@@ -111,13 +109,15 @@ class MainActivity : FlutterActivity() {
             builder.setAutoEnterEnabled(playbackActive)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val showPlay = !playbackActive || pipStalled
-            val title = if (showPlay) "Play" else "Pause"
-            val icon = if (showPlay) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
+            val title = "Resume"
+            val icon = android.R.drawable.ic_media_play
+            // Keep the intent implicit-but-package-scoped so the dynamically
+            // registered receiver is matched by its action filter. An explicit
+            // component would bypass that receiver entirely.
             val intent = PendingIntent.getBroadcast(
                 this,
                 3,
-                Intent(this, MainActivity::class.java).apply { action = ACTION_PIP_PLAY_PAUSE },
+                Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val remoteIcon = Icon.createWithResource(this, icon)

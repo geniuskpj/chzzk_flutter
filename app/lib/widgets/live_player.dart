@@ -262,7 +262,7 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   void _checkStall() {
-    if (!_playing || !_buffering || _recovering) return;
+    if (!_playing || _recovering) return;
     final progress = _lastProgress;
     if (progress != null && DateTime.now().difference(progress) > const Duration(seconds: 15)) {
       _scheduleRecovery('Stream stalled');
@@ -430,7 +430,7 @@ class _LivePlayerState extends State<LivePlayer> {
     _pipAutoResumeTimer?.cancel();
     _pipAutoResumeTimer = Timer(const Duration(seconds: 12), () {
       // One attempt only. A later stall requires an explicit Resume action.
-      if (_platform.isPip && _playing && _isStalled) {
+      if (_platform.isPip && _isStalled) {
         unawaited(_resumePlayback());
       }
     });
@@ -528,20 +528,21 @@ class _LivePlayerState extends State<LivePlayer> {
   Future<void> _resumePlayback() async {
     _pipAutoResumeTimer?.cancel();
     _pipAutoResumeUsed = true;
-    if (_isStalled) {
-      final reason = _pendingRecoveryReason ?? 'Resume playback';
-      _pendingRecoveryReason = null;
-      await _open(
-        widget.media,
-        recovery: true,
-        recoveryReason: reason,
-        allowInPip: true,
-      );
-    } else if (!_playing) {
-      await _player.play();
-    } else {
-      await _player.pause();
+    final reason = _pendingRecoveryReason ?? 'Resume playback';
+    _pendingRecoveryReason = null;
+    // This is an explicit recovery action, not a play/pause toggle. In
+    // particular, a frozen player may still report playing == true.
+    try {
+      await _player.stop();
+    } catch (_) {
+      // Continue with a fresh open even if the previous source was already stopped.
     }
+    await _open(
+      widget.media,
+      recovery: true,
+      recoveryReason: reason,
+      allowInPip: true,
+    );
   }
 
   Future<void> _toggleRecording() async {
@@ -737,12 +738,9 @@ class _LivePlayerState extends State<LivePlayer> {
                 shape: BoxShape.circle,
               ),
               child: IconButton(
-                tooltip: _isStalled || !_playing ? 'Resume stream' : 'Pause',
+                tooltip: 'Resume stream',
                 onPressed: () => unawaited(_resumePlayback()),
-                icon: Icon(
-                  _isStalled || !_playing ? Icons.play_arrow : Icons.pause,
-                  size: 32,
-                ),
+                icon: const Icon(Icons.play_arrow, size: 32),
               ),
             ),
           ),
