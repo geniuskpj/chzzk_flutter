@@ -27,7 +27,7 @@ class NaverSessionRefresher {
         onLoadStop: (controller, url) {
           if (!done.isCompleted) done.complete(true);
         },
-        onLoadError: (controller, url, code, message) {
+        onReceivedError: (controller, request, error) {
           if (!done.isCompleted) done.complete(false);
         },
       );
