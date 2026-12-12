@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../models/auth_models.dart';
 import '../services/backend_api.dart';
+import '../services/naver_session_refresher.dart';
 import '../services/session_storage.dart';
 
 enum AuthStatus { restoring, unauthenticated, authenticating, authenticated }
 
 class AuthController extends ChangeNotifier {
-  AuthController(this._api, this._credentialStore);
+  AuthController(this._api, this._credentialStore, {this.sessionRefresher});
 
   final ChzzkApi _api;
   final NaverCredentialStore _credentialStore;
+  final NaverSessionRefresher? sessionRefresher;
+  Timer? _refreshTimer;
 
   AuthStatus _status = AuthStatus.restoring;
   NaverUser? _user;
@@ -60,6 +65,7 @@ class AuthController extends ChangeNotifier {
     }
 
     _setCredentials(saved);
+    _startSessionRefresh();
     try {
       _user = await _api.validateCredentials(saved);
       _status = AuthStatus.authenticated;
@@ -92,6 +98,7 @@ class AuthController extends ChangeNotifier {
       _setCredentials(candidate);
       _user = user;
       _status = AuthStatus.authenticated;
+      _startSessionRefresh();
       _emit();
       return true;
     } on ApiException catch (error) {
@@ -111,7 +118,39 @@ class AuthController extends ChangeNotifier {
     }
   }
 
+  void _startSessionRefresh() {
+    if (sessionRefresher == null) return;
+    _refreshTimer?.cancel();
+    // Keep the Naver SSO session warm while the app is in use.
+    _refreshTimer = Timer.periodic(const Duration(hours: 6), (_) {
+      unawaited(_silentRefresh());
+    });
+    // Run once shortly after login/restore completes.
+    Timer(const Duration(seconds: 3), () {
+      unawaited(_silentRefresh());
+    });
+  }
+
+  Future<void> _silentRefresh() async {
+    final refresher = sessionRefresher;
+    if (refresher == null || _disposed || _status != AuthStatus.authenticated) return;
+    try {
+      final kept = await refresher.refresh();
+      if (!kept) return; // reactively re-login via existing 401 handling
+      final fresh = await _credentialStore.readCredentials();
+      if (fresh == null) return;
+      final user = await _api.validateCredentials(fresh);
+      _setCredentials(fresh);
+      _user = user;
+      _emit();
+    } catch (_) {
+      // Silent refresh is best-effort. Expiry is handled reactively on 401s.
+    }
+  }
+
   Future<void> expireSession() async {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
     _setCredentials(null);
     _user = null;
     _status = AuthStatus.unauthenticated;
@@ -129,6 +168,8 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
     _setCredentials(null);
     _user = null;
     _status = AuthStatus.unauthenticated;
@@ -140,6 +181,7 @@ class AuthController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _refreshTimer?.cancel();
     _credentials?.clear();
     super.dispose();
   }

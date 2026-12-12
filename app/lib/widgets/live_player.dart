@@ -189,15 +189,27 @@ class _LivePlayerState extends State<LivePlayer> {
       try {
         // A small forward target keeps latency low. The bounded back buffer is
         // approximately ten minutes at typical CHZZK bitrates, not a time guarantee.
+        // Reconnect at the FFmpeg network layer first so a dropped segment
+        // does not force a full stream reopen and wipe the cache. Never use
+        // reconnect_streamed: it corrupts some gzipped HLS playlist responses.
+        await native.setProperty('network-timeout', '10');
         await native.setProperty('cache', 'yes');
-        await native.setProperty('cache-secs', '8');
+        // ~10s forward runway and 6s active prefetch for live edge; keeps
+        // latency low while absorbing normal network jitter.
+        await native.setProperty('cache-secs', '10');
+        await native.setProperty('demuxer-readahead-secs', '6');
         await native.setProperty('cache-on-disk', 'no');
-        await native.setProperty('cache-pause-wait', '1');
+        await native.setProperty('cache-pause-wait', '2');
         await native.setProperty('cache-pause-initial', 'no');
-        await native.setProperty('demuxer-max-bytes', '64MiB');
-        await native.setProperty('demuxer-max-back-bytes', '256MiB');
+        await native.setProperty('demuxer-max-bytes', '150MiB');
+        await native.setProperty('demuxer-max-back-bytes', '192MiB');
         await native.setProperty('demuxer-seekable-cache', 'yes');
         await native.setProperty('demuxer-hysteresis-secs', '2');
+        await native.setProperty(
+          'demuxer-lavf-o',
+          'reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5,'
+              'seg_max_retry=3,max_reload=10',
+        );
       } catch (_) {
         // Cache tuning is optional; playback must still start on older mpv builds.
       }
@@ -730,7 +742,10 @@ class _LivePlayerState extends State<LivePlayer> {
             controls: isPip ? NoVideoControls : MaterialVideoControls,
           ),
         ),
-        if (isPip && _controlsVisible)
+        // In PiP the system window only shows the Flutter surface. Keep a
+        // recovery affordance whenever playback is paused, stalled, or errored;
+        // otherwise auto-hide after 3s like the rest of the controls.
+        if (isPip && (_controlsVisible || !_playing || _isStalled || _error != null))
           Center(
             child: DecoratedBox(
               decoration: BoxDecoration(

@@ -51,6 +51,13 @@ The old `../staticapp` PyScript project is only a reference and is not used by t
 
 NID cookies never leave the device for an application-owned backend. They are sent only as the Naver authentication cookie header on direct HTTPS requests to CHZZK/Naver endpoints.
 
+## Session management
+
+- **Silent refresh:** the app periodically (every 6 hours while open, plus a check ~3 seconds after login/restore) loads a first-party Naver page in a hidden `HeadlessInAppWebView` sharing the app's native cookie jar. If the underlying Naver SSO session is still alive, Naver re-issues/refreshes `NID_AUT`/`NID_SES` transparently. The app then revalidates the session with CHZZK; it never performs credential automation or CAPTCHA bypass.
+- Naver has no documented NID cookie renewal endpoint; this is best-effort. Expiry is always handled reactively on HTTP 401 as before.
+- **Favorites:** star any channel in search results or in the watch header. Favorites persist locally (SharedPreferences) and appear on the home screen before searching.
+- **Back navigation:** while watching, Android's back button returns to the search/results view instead of exiting the app.
+
 ## Direct CHZZK behavior
 
 - **Search:** `GET /service/v1/search/channels`
@@ -67,7 +74,8 @@ Outgoing chat includes the required `extraToken` in its `extras` JSON string. Th
 
 - **Picture-in-picture:** the player has a PiP button and also enters PiP when Android Home is pressed during active playback. Android 12+ uses `setAutoEnterEnabled`; Android 8–11 uses the native `onUserLeaveHint` fallback. PiP switches to a video-only layout while preserving the same player/controller. Native PiP play/pause actions and a centered resume button are available; the button hides after three seconds without touch. Resume always performs a deliberate stop-and-open, including when a frozen player still reports `playing == true`. Stall detection uses playback-position progress rather than requiring `buffering == true`. One automatic resume attempt is allowed per PiP entry, with later stalls requiring an explicit Resume action.
 - **Background play:** the headphone button starts a native foreground `mediaPlayback` service and moves the app to the background. Non-PiP background/screen-off transitions use the same service. It holds a partial wake lock while active and stops when playback stops, the notification Stop action is used, or the task is removed.
-- **Resilient playback:** actual player errors and a 15-second buffering/progress watchdog use bounded retries of 2, 4, 8, 16, and 30 seconds. Only exhausted same-URL retries request a fresh signed URL. TCP/DNS log lines alone are not treated as fatal. A working stream is not torn down by a later live-detail refresh error.
+- **Resilient playback:** actual player errors and a 15-second stall watchdog use bounded retries of 2, 4, 8, 16, and 30 seconds. The demuxer now uses `demuxer-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5,seg_max_retry=3,max_reload=10` so transient segment/network failures are retried inside FFmpeg instead of dropping the stream. Only exhausted same-URL retries request a fresh signed URL. `reconnect_streamed=1` is intentionally not used. TCP/DNS log lines alone are not treated as fatal. `cache-secs=10`, `demuxer-readahead-secs=6`, `demuxer-max-bytes=150MiB`, `demuxer-max-back-bytes=192MiB`, and `network-timeout=10` keep the live edge low-latency while giving ~10 minutes of back-buffer.
+- **PiP robustness:** PiP state is re-synced with the platform on app resume, so a stale Flutter PiP flag can never strand the UI on an empty black player screen; a resume affordance is always shown while paused/stalled/erroring in PiP and auto-hides after 3 seconds otherwise.
 - **Guarded live controls:** play/pause, a custom buffered seek bar, horizontal seek gestures, and double-tap rewind/fast-forward are enabled. Seek targets are clamped to the cached back window and a one-second live-edge margin instead of requesting a network refresh. Built-in unguarded seek gestures are disabled. `--force-seekable=yes` is intentionally not used because it cannot repair DNS/TCP failures and is unsafe for some live sources.
 - **Auto-hiding controls:** search, quality, recording, and other custom player overlays hide after three seconds without touch; the native media controls use the same timeout.
 - **Reliable quality selection:** the app parses the HLS master playlist and opens the selected variant URL directly instead of assuming HLS renditions are ordinary decoder tracks. Auto mode uses the master playlist.
@@ -132,6 +140,8 @@ Headless CI cannot verify Naver policy behavior or live media/chat behavior. Tes
 - [ ] Anonymous chat receive, authenticated chat send, and restricted-channel behavior
 - [ ] Send acknowledgement, rejection, and timeout handling
 - [ ] Reconnection after screen lock, network switching, broadcast restart, and app restart
+- [ ] Silent session refresh after the scheduled check, and re-login after forced expiry
+- [ ] Favorite toggle, favorites list on home, and back-button returns to search during playback
 - [ ] Session-expiry re-login and sign-out/WebView cookie clearing
 
 `media_kit` exposes native track selection, but HLS variant behavior must be confirmed on actual CHZZK streams. If it cannot select the desired renditions, keep the UI/models and replace only the player implementation with a Media3 platform-channel adapter.

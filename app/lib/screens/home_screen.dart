@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/auth_controller.dart';
 import '../controllers/chat_controller.dart';
+import '../controllers/favorites_controller.dart';
 import '../controllers/live_controller.dart';
 import '../services/playback_platform.dart';
 import '../widgets/channel_results.dart';
@@ -196,7 +197,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final hideFixedChrome = live.selectedChannel != null;
     _syncChat(live.selectedChannelId, auth);
 
-    return Scaffold(
+    return PopScope(
+      // Intercept back: return to the search/results view instead of exiting.
+      canPop: live.selectedChannel == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        live.backToResults();
+        unawaited(_showSearchResults());
+      },
+      child: Scaffold(
       appBar: hideFixedChrome ? null : _buildAppBar(live, auth),
       body: SafeArea(
         top: false,
@@ -248,6 +257,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -337,6 +347,7 @@ class LiveHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<LiveController>();
     final auth = context.watch<AuthController>();
+    final favorites = context.watch<FavoritesController>();
     final channel = controller.selectedChannel!;
     final live = controller.live;
     return Padding(
@@ -375,6 +386,16 @@ class LiveHeader extends StatelessWidget {
             tooltip: 'Refresh live details',
             onPressed: controller.loadingLive ? null : () => unawaited(controller.refresh()),
             icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: favorites.isFavorite(channel.channelId) ? 'Remove from favorites' : 'Add to favorites',
+            onPressed: () {
+              unawaited(favorites.toggle(channel));
+            },
+            icon: Icon(
+              favorites.isFavorite(channel.channelId) ? Icons.star : Icons.star_border,
+              color: favorites.isFavorite(channel.channelId) ? Colors.amberAccent : null,
+            ),
           ),
           IconButton(
             tooltip: 'Settings',

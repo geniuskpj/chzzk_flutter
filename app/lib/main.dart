@@ -10,10 +10,12 @@ import 'config/api_config.dart';
 import 'controllers/auth_controller.dart';
 import 'controllers/chat_controller.dart';
 import 'controllers/live_controller.dart';
+import 'controllers/favorites_controller.dart';
 import 'controllers/settings_controller.dart';
 import 'screens/home_screen.dart';
 import 'services/backend_api.dart';
 import 'services/http_backend_api.dart';
+import 'services/naver_session_refresher.dart';
 import 'services/playback_platform.dart';
 import 'services/session_storage.dart';
 import 'theme/app_theme.dart';
@@ -27,7 +29,8 @@ Future<void> main() async {
 
   const config = ChzzkApiConfig();
   final api = HttpChzzkApi(config);
-  final auth = AuthController(api, WebViewNaverCredentialStore());
+  final sessionRefresher = NaverSessionRefresher();
+  final auth = AuthController(api, WebViewNaverCredentialStore(), sessionRefresher: sessionRefresher);
   final playbackPlatform = PlaybackPlatform();
   final settings = SettingsController();
   await playbackPlatform.initialize();
@@ -36,6 +39,9 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         Provider<ChzzkApi>.value(value: api),
+        ChangeNotifierProvider<FavoritesController>(
+          create: (_) => FavoritesController()..load(),
+        ),
         ChangeNotifierProvider<PlaybackPlatform>.value(value: playbackPlatform),
         ChangeNotifierProvider<SettingsController>.value(value: settings),
         ChangeNotifierProvider<AuthController>.value(value: auth),

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
-class PlaybackPlatform extends ChangeNotifier {
+class PlaybackPlatform extends ChangeNotifier with WidgetsBindingObserver {
   static const _channel = MethodChannel('app.streamviewer/playback');
 
   bool _initialized = false;
@@ -19,12 +22,32 @@ class PlaybackPlatform extends ChangeNotifier {
     if (_initialized) return;
     _initialized = true;
     _channel.setMethodCallHandler(_handleNativeCall);
+    WidgetsBinding.instance.addObserver(this);
+    await refreshPipState();
     try {
       _pipSupported = await _channel.invokeMethod<bool>('isPipSupported') ?? false;
-      _isPip = await _channel.invokeMethod<bool>('getPipState') ?? false;
     } on PlatformException {
       _pipSupported = false;
+    }
+  }
+
+  Future<void> refreshPipState() async {
+    try {
+      _isPip = await _channel.invokeMethod<bool>('getPipState') ?? false;
+    } on PlatformException {
       _isPip = false;
+    } catch (_) {
+      _isPip = false;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // PiP can change without a fresh |onPipChanged| event on some OEMs;
+    // always re-sync when the app returns to the foreground.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(refreshPipState());
     }
   }
 

@@ -25,4 +25,13 @@ class ChannelSummary {
   final bool verifiedMark;
   final int followerCount;
   final bool openLive;
+
+  Map<String, dynamic> toJson() => {
+        'channelId': channelId,
+        'channelName': channelName,
+        'channelImageUrl': channelImageUrl,
+        'verifiedMark': verifiedMark,
+        'followerCount': followerCount,
+        'openLive': openLive,
+      };
 }
