@@ -295,36 +295,54 @@ class WatchLayout extends StatelessWidget {
       onRefresh: controller.refresh,
       onSearch: onSearch,
     );
-    if (playback.isPip) {
-      return ColoredBox(color: Colors.black, child: Center(child: video));
-    }
-    final videoAndInfo = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        video,
-        LiveHeader(onSearch: onSearch, onAccount: onAccount, onSettings: onSettings),
-      ],
-    );
+    final isPip = playback.isPip;
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth >= 760) {
+        final wide = constraints.maxWidth >= 760 && !isPip;
+        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+        if (wide) {
+          // Keep the video subtree stable between layouts: it must always
+          // appear as the first child of the scroll column so PiP transitions
+          // never unmount the player surface.
           return Row(
             children: [
-              Expanded(child: SingleChildScrollView(child: videoAndInfo)),
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      video,
+                      LiveHeader(onSearch: onSearch, onAccount: onAccount, onSettings: onSettings),
+                    ],
+                  ),
+                ),
+              ),
               const VerticalDivider(width: 1),
               const SizedBox(width: 360, child: ChatPanel()),
             ],
           );
         }
-        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-        return Column(
-          children: [
-            // Offstage preserves Player/VideoController state while freeing all
-            // vertical space needed by the chat composer and software keyboard.
-            Offstage(offstage: keyboardOpen, child: videoAndInfo),
-            if (!keyboardOpen) const Divider(height: 1),
-            const Expanded(child: ChatPanel()),
-          ],
+        // Phone / PiP: keep `video` pinned as the first child at all times.
+        // PiP only hides the surrounding chrome instead of replacing the tree,
+        // which would tear down the player and reset its buffer.
+        return ColoredBox(
+          color: const Color(0xFF000000),
+          child: Column(
+            children: [
+              Offstage(offstage: keyboardOpen, child: video),
+              if (!isPip) LiveHeader(onSearch: onSearch, onAccount: onAccount, onSettings: onSettings),
+              if (!isPip && !keyboardOpen) const Divider(height: 1),
+              if (!isPip)
+                Expanded(
+                  child: Offstage(
+                    offstage: keyboardOpen,
+                    child: const ChatPanel(),
+                  ),
+                )
+              else
+                const Expanded(child: SizedBox.expand()),
+            ],
+          ),
         );
       },
     );

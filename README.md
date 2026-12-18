@@ -140,6 +140,8 @@ Headless CI cannot verify Naver policy behavior or live media/chat behavior. Tes
 - [ ] Anonymous chat receive, authenticated chat send, and restricted-channel behavior
 - [ ] Send acknowledgement, rejection, and timeout handling
 - [ ] Reconnection after screen lock, network switching, broadcast restart, and app restart
+- [ ] Watch↔PiP and PiP↔watch transitions no longer clear the buffer or reopen the stream (video subtree stays mounted in the same tree position)
+- [ ] Buffer remains filled across PiP enter/exit and screen-on/off transitions
 - [ ] Silent session refresh after the scheduled check, and re-login after forced expiry
 - [ ] Favorite toggle, favorites list on home, and back-button returns to search during playback
 - [ ] Session-expiry re-login and sign-out/WebView cookie clearing
