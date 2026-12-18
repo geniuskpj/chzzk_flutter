@@ -25,7 +25,7 @@ class SettingsPane extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.picture_in_picture_alt),
               title: const Text('PiP video quality'),
-              subtitle: const Text('Auto makes no source change. Fixed quality restores on exit.'),
+              subtitle: const Text('Enter/exit never changes source. Fixed quality applies only when changed here.'),
               trailing: DropdownButton<int>(
                 value: settings.pipHeight,
                 items: const [

@@ -124,7 +124,9 @@ class _LivePlayerState extends State<LivePlayer> {
   List<HlsVariant> _variants = const [];
   String _selectedTrackId = 'auto';
   late String _activeSourceUrl;
-  bool _wasPip = false;
+  bool _wasPipMode = false;
+  int _lastPipHeight = 0;
+  bool _pipQualityChanged = false;
   String? _qualityBeforePip;
   bool _playing = false;
   bool _buffering = false;
@@ -148,7 +150,6 @@ class _LivePlayerState extends State<LivePlayer> {
   String? _pendingRecoveryReason;
   Timer? _pipAutoResumeTimer;
   bool _pipAutoResumeUsed = false;
-  bool _wasPipMode = false;
 
   @override
   void initState() {
@@ -649,23 +650,31 @@ class _LivePlayerState extends State<LivePlayer> {
   }
 
   void _applyPipQuality(bool isPip, int maximumHeight) {
-    if (isPip && maximumHeight <= 0) {
-      // Auto is a true no-op on PiP entry: keep the current source and avoid
-      // any quality-change rebuffer. Explicit 360/480/720 still opt into a switch.
+    final modeChanged = isPip != _wasPipMode;
+    final settingChanged = maximumHeight != _lastPipHeight;
+
+    if (modeChanged) {
+      // Never reopen on a PiP transition: variant selection clears the cache.
+      // A fixed setting is applied only when the user changes it in PiP, not
+      // merely because PiP was entered or exited.
+      if (!isPip && _pipQualityChanged && _qualityBeforePip != null) {
+        final restore = _qualityBeforePip!;
+        unawaited(_selectQuality(restore));
+      }
+      _pipQualityChanged = false;
       _qualityBeforePip = null;
-      _wasPip = true;
-      return;
-    }
-    if (isPip && !_wasPip) _qualityBeforePip = _selectedTrackId;
-    if (!isPip && _wasPip && _qualityBeforePip != null) {
-      final restore = _qualityBeforePip!;
-      _qualityBeforePip = null;
-      unawaited(_selectQuality(restore));
-    } else if (isPip) {
+    } else if (isPip && settingChanged && maximumHeight > 0) {
+      // Changing the setting is an explicit user action. Apply it once and
+      // remember the source only for this deliberate quality change.
       final target = _pipTrackId(maximumHeight);
-      if (target != null && target != _selectedTrackId) unawaited(_selectQuality(target));
+      if (target != null && target != _selectedTrackId) {
+        _qualityBeforePip ??= _selectedTrackId;
+        _pipQualityChanged = true;
+        unawaited(_selectQuality(target));
+      }
     }
-    _wasPip = isPip;
+    _wasPipMode = isPip;
+    _lastPipHeight = maximumHeight;
   }
 
   String _variantLabel(HlsVariant variant) {
